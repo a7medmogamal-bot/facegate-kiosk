@@ -420,11 +420,11 @@
 
   /* The decision is the engine's: a five-frame window, best three averaged,
      at least three frames agreeing. One frame is a guess. */
-  var session = (face && typeof face.session === 'function') ? face.session() : null;
+  var faceSession = (face && typeof face.session === 'function') ? face.session() : null;
   var seenFrames = 0;
 
   function onDescriptor(d, box) {
-    if (!session) {                    // an engine without session(): old path
+    if (!faceSession) {                // an engine without session(): old path
       var hit0 = face.identify(d);
       if (hit0) { matchStreak++; if (matchStreak >= NEED_MATCH) recognise(hit0.studentId); }
       else { unknownStreak++; if (unknownStreak >= NEED_UNKNOWN) markUnknown(d, box); }
@@ -432,9 +432,9 @@
     }
 
     seenFrames++;
-    var v = session.push(d);
+    var v = faceSession.push(d);
     if (v.studentId) {
-      session = face.session();
+      faceSession = face.session();
       seenFrames = 0;
       // the decision is the engine's, and it is final: the student stands, is
       // recognised and walks in. Nothing is asked of him at the door.
@@ -791,7 +791,172 @@
     $('#storeInfo').textContent = st.students + ' طالب · ' + st.today + ' حاضر النهاردة';
     // Every teacher owns his account, so enrolment is his to do here.
     $('#enrollBlock').hidden = false;
+    paintLegacy();
+    renderLog();
   }
+
+  /* ---------------- faces that need re-shooting ----------------
+     A face enrolled by the old engine is 128 numbers; the new one is 512, and
+     the two cannot be compared at all. The engine says which students are in
+     that state instead of silently mismatching them, and this is where the
+     teacher finds out: their names, on the device he would re-shoot them from. */
+  function legacyStudents() {
+    if (!face || typeof face.lastRebuild !== 'function') return [];
+    var r = face.lastRebuild();
+    var ids = (r && r.legacy) || [];
+    return ids.map(function (id) {
+      var s = store.studentById ? store.studentById(id) : null;
+      return { id: id, name: (s && s.name) || id };
+    });
+  }
+
+  function paintLegacy() {
+    var block = $('#legacyBlock');
+    if (!block) return;
+    var list = legacyStudents();
+    if (!list.length) { block.hidden = true; return; }
+    block.hidden = false;
+    var names = list.slice(0, 8).map(function (s) { return s.name; }).join(' · ');
+    $('#legacyList').textContent = list.length + ' طالب: ' + names +
+      (list.length > 8 ? ' …' : '') + '. سجّل وشهم من فوق، واحد واحد.';
+  }
+
+  /* ---------------- the camera check ----------------
+     The teacher's question is one question: is this face enrolled well enough
+     to be recognised? The answer is the distance to the nearest student and the
+     bar it has to beat, so both are printed, in his words. */
+  function n2(v) { return (Math.round(v * 100) / 100).toFixed(2); }
+
+  function nameOf(id) {
+    var s = id && store.studentById ? store.studentById(id) : null;
+    return (s && s.name) || id || '';
+  }
+
+  function paintCheck(r) {
+    var msg = $('#checkMsg');
+    msg.className = 'msg';
+    if (!r || !r.faceFound) {
+      msg.className = 'msg warn';
+      msg.textContent = 'مفيش وش واضح قدام الكاميرا. خلّي الطالب يقف قصادها في نور كويس وجرّب تاني.';
+      return;
+    }
+    var bar = n2(r.threshold);
+    if (r.accepted && r.distance != null) {
+      var who = nameOf(r.studentId);
+      if (r.distance <= r.threshold * 0.8) {
+        msg.className = 'msg ok';
+        msg.textContent = 'تمام. ' + who + ' اتقرا بمسافة ' + n2(r.distance) + ' والحد ' + bar +
+          '، فالوش متسجل كويس.';
+      } else {
+        msg.className = 'msg warn';
+        msg.textContent = who + ' بيتعرف عليه، بس المسافة ' + n2(r.distance) + ' قريبة من الحد ' + bar +
+          '. الأفضل تسجّل وشه تاني في نور أحسن.';
+      }
+      return;
+    }
+    msg.className = 'msg warn';
+    if (r.nearest && r.nearestDistance != null) {
+      msg.textContent = 'أقرب طالب ' + nameOf(r.nearest) + ' بمسافة ' + n2(r.nearestDistance) +
+        ' والحد ' + bar + '. يعني الوش ده مش بيطابق اللي متسجل، فسجّله تاني.';
+    } else {
+      msg.textContent = 'مفيش طالب قريب من الوش ده. لو ده طالب عندك، سجّله من فوق.';
+    }
+  }
+
+  function runSelfCheck() {
+    var btn = $('#checkBtn'), msg = $('#checkMsg');
+    if (!face || typeof face.selfCheck !== 'function') {
+      msg.className = 'msg warn';
+      msg.textContent = 'الفحص مش متاح في النسخة اللي على الجهاز ده.';
+      return;
+    }
+    if (!camOn) {
+      msg.className = 'msg warn';
+      msg.textContent = 'الكاميرا مش شغالة، مفيش حاجة نفحصها.';
+      return;
+    }
+    btn.disabled = true;
+    msg.className = 'msg';
+    msg.textContent = 'بص على الكاميرا ثانية…';
+    face.selfCheck(video).then(function (r) {
+      btn.disabled = false;
+      paintCheck(r);
+      saveAttempts();
+      renderLog();
+    }).catch(function () {
+      btn.disabled = false;
+      msg.className = 'msg warn';
+      msg.textContent = 'الفحص مش راضي يشتغل. جرّب تاني.';
+    });
+  }
+
+  /* ---------------- the attempt log ----------------
+     One row per attempt, in the engine's own words, kept in the page and copied
+     into the device's storage so the dashboard can read it too. This is what
+     decides whether the problem is the enrolment or the threshold, so it has to
+     be readable by a teacher, not only by me. */
+  var LOG_KEY = 'facegate.attempts.' + ((session && session.accountId) || 'local');
+
+  function rowsNow() {
+    if (face && typeof face.attempts === 'function') {
+      var live = face.attempts();
+      if (live && live.length) return live.slice(-30);
+    }
+    try { return JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch (e) { return []; }
+  }
+
+  /* The log is read by the teacher, so a student is named, not numbered. A
+     student who has since been deleted falls back to the stored id. */
+  function nameOf(id) {
+    if (!id) return '';
+    var list = (store && store.listStudents) ? store.listStudents() : [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].name || id;
+    return id;
+  }
+
+  function fmtAttempt(a) {
+    var d = new Date(a.t || Date.now());
+    var hh = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
+    var who = a.studentId ? nameOf(a.studentId) : (a.best || a.nearest || '—');
+    var dist = (a.distance == null) ? '—' : n2(a.distance);
+    return hh + '  ' + (a.kind || 'detect') + '  ' + who + '  ' + dist + (a.faceFound === false ? '  no-face' : '');
+  }
+
+  function saveAttempts() {
+    try { localStorage.setItem(LOG_KEY, JSON.stringify(rowsNow())); } catch (e) {}
+  }
+
+  function renderLog() {
+    var block = $('#logBlock'), body = $('#logBody');
+    if (!block || !body) return;
+    var rows = rowsNow();
+    if (!rows.length) { block.hidden = true; return; }
+    block.hidden = false;
+    body.textContent = rows.slice().reverse().map(fmtAttempt).join('\n');
+  }
+
+  $('#checkBtn').addEventListener('click', runSelfCheck);
+
+  $('#logCopy').addEventListener('click', function () {
+    var text = rowsNow().map(fmtAttempt).join('\n');
+    var msg = $('#logMsg');
+    var done = function () { msg.className = 'msg ok'; msg.textContent = 'اتنسخ. ابعته للمستر أو الصقه في أي مكان.'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function () {
+        msg.className = 'msg warn'; msg.textContent = 'مش قادرين ننسخ. اضغط مطوّل على السجل وانسخه بإيدك.';
+      });
+    } else {
+      msg.className = 'msg warn'; msg.textContent = 'اضغط مطوّل على السجل وانسخه بإيدك.';
+    }
+  });
+
+  $('#logClear').addEventListener('click', function () {
+    if (face && face.clearAttempts) face.clearAttempts();
+    try { localStorage.removeItem(LOG_KEY); } catch (e) {}
+    renderLog();
+    var msg = $('#logMsg');
+    msg.className = 'msg'; msg.textContent = 'اتمسح.';
+  });
 
   $('#gear').addEventListener('click', openSheet);
   $('#signOut').addEventListener('click', function () {

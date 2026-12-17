@@ -109,6 +109,29 @@
       <p class="msg" id="enrollMsg"></p>
     </div>
 
+    <div class="check" id="checkBlock">
+      <h3>افحص الكاميرا</h3>
+      <p>خلّي الطالب واقف قدام الكاميرا واضغط. بيقولك الوش ده بيتعرف عليه كويس ولا محتاج يتسجل تاني.</p>
+      <button class="btn" id="checkBtn" type="button">افحص الكاميرا</button>
+      <p class="msg" id="checkMsg"></p>
+    </div>
+
+    <div class="check" id="legacyBlock" hidden>
+      <h3>أوش محتاجة تتسجل تاني</h3>
+      <p id="legacyWhy">الوش اللي متسجل ليهم من النسخة القديمة مش بيتقارن بالجديد، فمش بيتعرفوا خالص.</p>
+      <p class="msg" id="legacyList"></p>
+    </div>
+
+    <div class="check" id="logBlock" hidden>
+      <h3>آخر المحاولات</h3>
+      <pre class="log" id="logBody"></pre>
+      <div class="log-b">
+        <button class="btn sm" id="logCopy" type="button">انسخ السجل</button>
+        <button class="btn sm ghost" id="logClear" type="button">امسحه</button>
+      </div>
+      <p class="msg" id="logMsg"></p>
+    </div>
+
     <div class="row foot-row">
       <span class="row-k">المخزّن</span>
       <span class="row-v" id="storeInfo">—</span>

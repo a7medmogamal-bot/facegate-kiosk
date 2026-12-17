@@ -385,3 +385,31 @@ button,input{font:inherit;color:inherit}
 .gate .signin{min-height:0;background:transparent;overflow:visible}
 /* the card's own colours come from login.css, scoped under .signin */
 .gate .card{padding:26px 22px;border-radius:24px}
+
+/* ---------- the teacher's camera check, in the settings sheet ---------- */
+
+/* Same voice as the card: what he can do, then what it means. The numbers are
+   there because a distance of 0.7 against a bar of 1.12 is the whole story of
+   whether a student's face is enrolled well. */
+.check{display:flex;flex-direction:column;gap:9px}
+.check h3{margin:0;font-size:14px;font-weight:700}
+.check p{margin:0;font-size:12px;color:var(--ink-3);line-height:1.6}
+.check .msg{min-height:0}
+.check .msg.ok{color:var(--lime)}
+.check .msg.warn{color:var(--amber)}
+.log{
+  margin:0;padding:10px 12px;border-radius:12px;
+  background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:10.5px;line-height:1.7;color:var(--ink-2);
+  direction:ltr;text-align:left;unicode-bidi:plaintext;
+  max-height:170px;overflow:auto;white-space:pre;
+}
+.log-b{display:flex;gap:8px}
+.log-b .btn{height:38px;font-size:12.5px}
+.btn.sm{height:38px;font-size:12.5px}
+.btn.ghost{background:transparent;border:1px solid rgba(255,255,255,.12);color:var(--ink-2)}
+
+/* .check is a flex column, and a flex container ignores the hidden attribute
+   unless it is told; without this an empty block shows its heading. */
+.check[hidden]{display:none}

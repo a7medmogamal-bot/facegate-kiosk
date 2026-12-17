@@ -62,6 +62,18 @@
   var ready = false, ort = null, detSess = null, embSess = null;
   var gallery = new Map();      // studentId -> [Float32Array, ...]
   var legacy = new Set();       // students who still only have a 128-D descriptor
+  var DESCRIPTOR_VERSION = 2;   // 512-D w600k_mbf. Version 1 was face-api's 128-D.
+  var lastRebuild = { matched: 0, legacy: [], unreadable: 0 };
+
+  /* One row per recognition attempt, kept in memory, so a teacher can read what
+     happened instead of describing it. Bounded: a kiosk runs all day. */
+  var LOG_MAX = 400;
+  var attempts = [];
+  function note(row) {
+    row.t = row.t || Date.now();
+    attempts.push(row);
+    if (attempts.length > LOG_MAX) attempts.shift();
+  }
 
   /* ------------------------------------------------------------- geometry */
 
@@ -448,7 +460,11 @@
     if (!ready) return Promise.resolve(0);
     var img = toImage(input);
     if (!img) return Promise.resolve(0);
-    return runDetection(img).then(function (dets) { return dets.length; }).catch(function () { return 0; });
+    return runDetection(img).then(function (dets) {
+      if (!dets.length) note({ kind: 'refused', faceFound: false, faces: 0 });
+      else if (dets.length > 1) note({ kind: 'refused', faceFound: true, faces: dets.length, reason: 'crowd' });
+      return dets.length;
+    }).catch(function () { return 0; });
   }
 
   function detectBox(input) {
@@ -484,6 +500,7 @@
       if (list.length > CFG.maxDescriptors) list = list.slice(0, CFG.maxDescriptors);
       if (list.length) gallery.set(s.id, list);
     });
+    lastRebuild = { matched: gallery.size, legacy: Array.from(legacy), unreadable: (students || []).length - gallery.size - legacy.size };
     return gallery.size;
   }
 
@@ -502,7 +519,11 @@
     });
     if (best === null) return null;
     var dist = Math.sqrt(Math.max(0, 2 - 2 * bestCos));
-    if (dist > CFG.matchThreshold) return null;
+    if (dist > CFG.matchThreshold) {
+      note({ kind: 'refused', faceFound: true, best: best, distance: +dist.toFixed(3) });
+      return null;
+    }
+    note({ kind: 'accepted', studentId: best, distance: +dist.toFixed(3) });
     return { studentId: best, distance: dist, similarity: bestCos, via: 'face' };
   }
 
@@ -841,6 +862,38 @@
     };
   }
 
+  /* "Is my own enrolment any good?" - the one question a teacher can answer
+   * alone, on the phone, without sending anything anywhere. It compares the
+   * face in front of the camera against the enrolled gallery and reports the
+   * distance, whether it matched, and which student it matched. */
+  function selfCheck(input) {
+    return detect(input).then(function (r) {
+      if (!r) return { faceFound: false, reason: 'no face' };
+      var hit = identify(r.descriptor);
+      // the nearest student even when it is out of range: the number is the point
+      var probe = r.descriptor, best = null, bestCos = -2;
+      gallery.forEach(function (list, id) {
+        for (var i = 0; i < list.length; i++) {
+          var d = list[i], s = 0;
+          if (d.length !== probe.length) continue;
+          for (var k = 0; k < probe.length; k++) s += probe[k] * d[k];
+          if (s > bestCos) { bestCos = s; best = id; }
+        }
+      });
+      var dist = best === null ? null : Math.sqrt(Math.max(0, 2 - 2 * bestCos));
+      note({ kind: 'selfcheck', faceFound: true, studentId: best, distance: dist === null ? null : +dist.toFixed(3) });
+      return {
+        faceFound: true,
+        studentId: hit ? hit.studentId : null,
+        nearest: best,
+        distance: dist === null ? null : +dist.toFixed(3),
+        threshold: CFG.matchThreshold,
+        accepted: !!hit,
+        quality: r.quality
+      };
+    });
+  }
+
   /* --------------------------------------------------------------- export */
 
   window.FaceGateFace = {
@@ -862,6 +915,11 @@
     enrol: enrol,
     gate: gate,
     session: session,
+    selfCheck: selfCheck,
+    attempts: function () { return attempts.slice(); },
+    clearAttempts: function () { attempts = []; },
+    descriptorVersion: DESCRIPTOR_VERSION,
+    lastRebuild: function () { return lastRebuild; },
     poseOf: poseOf,
     challenge: challenge,
     needsReenrol: needsReenrol,
