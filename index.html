@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07080A">
+<title>FaceGate — حضور</title>
+<link rel="icon" href="assets/icons/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="assets/css/fonts.css">
+<link rel="stylesheet" href="assets/css/login.css">
+<link rel="stylesheet" href="assets/css/kiosk.css">
+</head>
+<body>
+
+<!-- The kiosk starts gated. This is the same card the login page shows, from
+     the same code, so a teacher who opens the camera address signs in here
+     rather than being sent to another page. It is never seen by a student:
+     the session stays on the device for 30 days. -->
+<div class="gate" id="gate" hidden>
+  <div class="signin gate-in">
+    <div class="gate-brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+          <path d="M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9M15 4h2.5A2.5 2.5 0 0 1 20 6.5V9M20 15v2.5a2.5 2.5 0 0 1-2.5 2.5H15M9 20H6.5A2.5 2.5 0 0 1 4 17.5V15"></path>
+          <circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"></circle>
+        </svg>
+      </span>
+      <span class="brand-t"><b>FaceGate</b><em>حضور بالتعرف على الوجه</em></span>
+    </div>
+    <div class="card" id="gateCard"></div>
+  </div>
+</div>
+
+<main class="stage" id="stage">
+
+  <video id="cam" playsinline autoplay muted></video>
+  <div class="scrim" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+          <path d="M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9M15 4h2.5A2.5 2.5 0 0 1 20 6.5V9M20 15v2.5a2.5 2.5 0 0 1-2.5 2.5H15M9 20H6.5A2.5 2.5 0 0 1 4 17.5V15"></path>
+          <circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"></circle>
+        </svg>
+      </span>
+      <span class="brand-t">
+        <b>FaceGate</b>
+        <em>حضور بالتعرف على الوجه</em>
+      </span>
+    </div>
+    <div class="clock">
+      <b id="clock">--:--</b>
+      <em id="date">—</em>
+    </div>
+  </header>
+
+  <div class="reticle" id="reticle" aria-hidden="true">
+    <div class="guide" id="guide"></div>
+  </div>
+
+  <span class="tag" id="tag" aria-live="polite"></span>
+
+  <div class="dock">
+    <section class="card" id="card" data-mode="idle" aria-live="polite">
+      <div class="card-in" id="cardIn"></div>
+    </section>
+    <div class="foot">
+      <div class="live" id="live"><i></i><span>الكاميرا شغالة</span></div>
+      <button class="gear" id="gear" type="button" aria-label="الإعدادات">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.56-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.3 9v.1a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="boot" id="boot"><span class="spin" aria-hidden="true"></span><b id="bootMsg">بنجهّز الكاميرا…</b></div>
+</main>
+
+<div class="sheet-wrap" id="sheetWrap" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="sheet-head">
+      <h2 id="sheetTitle">الإعدادات</h2>
+      <button class="x" id="sheetClose" type="button" aria-label="إغلاق">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+
+    <div class="row">
+      <span class="row-k">الحساب المرتبط</span>
+      <span class="row-v" id="acct">مش مربوط</span>
+    </div>
+
+    <div class="enroll" id="enrollBlock">
+      <h3>تسجيل وجه طالب</h3>
+      <p>اكتب اسم الطالب، خلّي وشه في نص الكادر، واضغط سجّل.</p>
+      <input id="enrollName" type="text" inputmode="text" placeholder="اسم الطالب" autocomplete="off">
+      <input id="enrollGroup" type="text" inputmode="text" placeholder="المجموعة (اختياري)">
+      <input id="enrollConsent" type="text" inputmode="text" placeholder="مين وافق من ولي الأمر؟">
+      <button class="btn" id="enrollBtn" type="button">سجّل الوجه</button>
+      <p class="msg" id="enrollMsg"></p>
+    </div>
+
+    <div class="row foot-row">
+      <span class="row-k">المخزّن</span>
+      <span class="row-v" id="storeInfo">—</span>
+    </div>
+
+    <button class="btn ghost" id="signOut" type="button">تسجيل خروج</button>
+  </div>
+</div>
+
+<script src="assets/vendor/ort/ort.min.js"></script>
+<script src="assets/js/face-engine.js"></script>
+<script src="assets/js/env.js"></script>
+<script src="assets/js/config.js"></script>
+<script src="assets/vendor/firebase/firebase-app-compat.js"></script>
+  <script src="assets/vendor/firebase/firebase-auth-compat.js"></script>
+  <script src="assets/js/auth.js"></script>
+<script src="assets/js/store.js"></script>
+<script src="assets/js/store-sync.js"></script>
+<script src="assets/js/photos.js"></script>
+<script src="assets/js/login-card.js"></script>
+<script src="assets/js/kiosk.js"></script>
+<script>
+  // The installable app needs https. On a dev server this does nothing, so a
+  // stale cached copy can never get in the way of development.
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+</script>
+</body>
+</html>

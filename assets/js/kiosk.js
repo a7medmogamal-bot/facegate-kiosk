@@ -1,0 +1,975 @@
+/* FaceGate — kiosk
+   ------------------------------------------------------------------
+   The camera screen a student stands in front of. One job: look at the
+   face in the frame and answer with either a name or an honest "I don't
+   know you". Everything about money, exams and enrolment lives on the
+   admin side later; this screen only shows what it must.
+*/
+
+(function () {
+  'use strict';
+
+  var $ = function (s) { return document.querySelector(s); };
+  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
+
+  var stage = $('#stage');
+  var video = $('#cam');
+  var card = $('#card');
+  var cardIn = $('#cardIn');
+  var reticle = $('#reticle');
+    var tag = $('#tag');
+  var live = $('#live');
+  var boot = $('#boot');
+
+  /* The kiosk starts gated. The teacher signs in on this page, with the same
+     card the login page shows, and the camera opens by itself after that. The
+     device keeps the session for 30 days, so in the centre this is seen once a
+     month and never by a student. */
+  var gate = $('#gate');
+  var gateCard = $('#gateCard');
+
+  function openGate() {
+    if (!gate || !gateCard || !window.FaceGateLoginCard) {
+      // no gate to show: fall back to the login page rather than a dead camera
+      location.replace('login.html');
+      return;
+    }
+    gate.hidden = false;
+    window.FaceGateLoginCard.mount(gateCard, {
+      onSignedIn: function () { location.reload(); }
+    });
+  }
+
+  var session = window.FaceGateAuth.session();
+  if (!session || !window.FaceGateAuth.named(session)) { openGate(); return; }
+
+  // Every teacher's data is its own: the store is keyed by the account.
+  var store = new window.FaceGateStore.LocalStore(session.accountId, session.accountName);
+
+  /* The roster may live in Firebase. The kiosk pulls it once on boot and keeps
+     recognising from the local copy, so a phone with no signal still works. */
+  var sync = null;
+  var fbCfg = (window.FaceGateConfig && window.FaceGateConfig.firebase) || {};
+  if (window.FaceGateSync && (fbCfg.projectId || window.FaceGateConfig.emulator)) {
+    sync = window.FaceGateSync.attach(store, {
+      uid: (session && session.uid) || '',
+      projectId: (fbCfg && fbCfg.projectId) || (window.FaceGateConfig.emulator && window.FaceGateConfig.emulator.projectId) || '',
+      apiKey: fbCfg.apiKey || 'fake-api-key',
+      idToken: (session && session.fbToken) || '',
+      endpoint: (window.FaceGateConfig.emulator && window.FaceGateConfig.emulator.firestore) || ''
+    });
+    sync.start(function () {
+      if (modelsReady) face.rebuild(store.listStudents());
+    });
+    /* The token belongs to the Firebase SDK and it expires within the hour. A
+       kiosk stands in a centre all evening, so it refreshes on its own the way
+       the admin does; without this its attendance writes would start failing
+       after an hour and the pill would say so too late. */
+    if (window.FaceGateAuth && window.FaceGateAuth.fbToken) {
+      var refreshToken = function () {
+        window.FaceGateAuth.fbToken().then(function (t) { if (t) sync.setToken(t); }).catch(function () {});
+      };
+      refreshToken();
+      setInterval(refreshToken, 25 * 60 * 1000);
+    }
+  }
+  var face = window.FaceGateFace;
+
+  // Timing knobs, all in ms.
+  var TICK = 150;          // detection cadence
+  var LOCK_MS = 4800;      // how long a result stays on screen
+  var UNKNOWN_MS = 6500;   // how long "not enrolled" stays up
+  var REPEAT_MS = 120000;  // same student not greeted twice inside 2 min
+  var NEED_MATCH = 2;      // consecutive hits before we believe a match
+  var NEED_UNKNOWN = 3;    // consecutive misses before we say "unknown"
+
+  var state = 'idle';      // idle | seen | matched | unknown | error
+  var lockUntil = 0;
+  var matchStreak = 0;
+  var unknownStreak = 0;
+  var lastGreet = {};
+  var camOn = false;
+  var paused = false;
+  var busy = false;
+  var modelsReady = false;
+
+  /* ---------------- text ---------------- */
+
+  function fmtTime(d) {
+    return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+      hour: 'numeric', minute: '2-digit'
+    }).format(d);
+  }
+
+  function fmtDate(d) {
+    return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+      weekday: 'long', day: 'numeric', month: 'long'
+    }).format(d);
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------------- card ---------------- */
+
+  var lastHtml = '';
+
+  function paint(mode, html) {
+    card.dataset.mode = mode;
+    if (html === lastHtml) return;
+    lastHtml = html;
+    cardIn.innerHTML = html;
+    cardIn.style.animation = 'none';
+    void cardIn.offsetHeight;
+    cardIn.style.animation = '';
+  }
+
+  function paintIdle() {
+    paint('idle',
+      '<div class="st"><span class="dot"></span><b>جاهز</b>' +
+      '<span class="t">قف قدام الكاميرا وهنعرفك</span></div>');
+  }
+
+  /* The camera can be live before the engine is: the weights are still
+     downloading. The card must not say «جاهز» while nothing is being detected,
+     so it says what is actually happening, in the same voice as the overlay. */
+  function paintWaiting() {
+    paint('waiting',
+      '<div class="st" data-tone="waiting"><span class="dot"></span>' +
+      '<b>بننزّل محرك التعرف…</b>' +
+      '<span class="t">استنى ثانية وهنعرفك</span></div>');
+  }
+
+  function paintSeen() {
+    paint('seen',
+      '<div class="st" data-tone="seen"><span class="dot"></span><b>بنتعرّف عليك…</b>' +
+      '<span class="t">ثانية واحدة</span></div>');
+  }
+
+  // The card is read by the next student in the queue, so it carries the
+  // name, the fact of the record and the time, and nothing else.
+  function paintMatched(student, already) {
+    paint('matched',
+      '<div class="who">' +
+        '<span class="badge ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" ' +
+        'stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M20 6L9 17l-5-5"></path></svg></span>' +
+        '<div class="who-t"><b>' + esc(student.name) + '</b>' +
+        '<span>تم تسجيل حضورك · ' + fmtTime(new Date()) + (already ? ' · كان مسجّل' : '') + '</span></div>' +
+      '</div>');
+  }
+
+  function paintUnknown() {
+    // One word for this state everywhere: «مش متسجل».
+    paint('unknown',
+      '<div class="who">' +
+        '<span class="badge unk" aria-hidden="true">؟</span>' +
+        '<div class="who-t"><b>مش متسجل</b>' +
+        '<span>المستر هو اللي يسجّلك أو يعتبرك دخيل.</span></div>' +
+      '</div>' +
+      '<div class="sent pending" id="sentLine">' +
+        '<span>بنسجّله للمستر…</span></div>');
+  }
+
+  /* The line under an unknown face is a claim about the record, so it follows
+     the record: pending, then what actually happened. */
+  function setNotifyLine(kind) {
+    var el = $('#sentLine');
+    if (!el) return;
+    el.classList.remove('pending', 'ok', 'fail');
+    if (kind === 'ok') {
+      el.classList.add('ok');
+      el.innerHTML = '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+        '<path d="M3 8.4l3.3 3.3L13 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg>' +
+        '<span>اتسجل في الدخلا · المستر هيشوفه</span>';
+    } else {
+      el.classList.add('fail');
+      el.innerHTML = '<span>مقدرناش نسجّله. قول للمستر إن وشك مش متسجل.</span>';
+    }
+  }
+
+  /* `again` is the one action that can actually fix the failure: reopening the
+     camera, or loading the page again when the engine itself never arrived
+     (onnxruntime keeps its own failed fetch, so a second attempt in the same
+     page fails the same way). A button that cannot work is a lie. */
+  function paintError(title, body, again) {
+    var btn = '';
+    if (again === 'reload') btn = '<button class="btn-sm" data-reload="1" type="button">حمّل الصفحة تاني</button>';
+    else if (again) btn = '<button class="btn-sm" data-retry="1" type="button">جرّب تاني</button>';
+    paint('error',
+      '<div class="err"><b>' + esc(title) + '</b><p>' + esc(body) + '</p>' + btn + '</div>');
+  }
+
+  /* ---------------- reticle ---------------- */
+
+  /* Where the face sits on screen: object-fit cover, then the mirror undone on
+     the x axis. One function, because the box is drawn here and the "too close"
+     decision is taken from the same numbers. */
+  function displayBox(box) {
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var vW = video.videoWidth, vH = video.videoHeight;
+    if (!vW || !vH || !box) return null;
+    var s = Math.max(vw / vW, vh / vH);
+    var dw = vW * s, dh = vH * s;
+    var ox = (vw - dw) / 2, oy = (vh - dh) / 2;
+    var w = box.width * s, h = box.height * s;
+    var x = mirror ? ox + (vW - box.x - box.width) * s : ox + box.x * s;
+    var y = oy + box.y * s;
+    return { x: x, y: y, w: w, h: h, vw: vw, vh: vh };
+  }
+
+  /* Too close is measured against the guide, which is the shape the screen
+     already asks a student to fill. A face bigger than that by a third is a
+     student pressed against the lens: the box cannot be drawn around it
+     honestly, and recognition is at its worst. */
+  var CLOSE_AT = 1.35;
+
+  function guideHeight() {
+    var g = document.querySelector('#guide');
+    var h = g ? g.getBoundingClientRect().height : 0;
+    return h > 0 ? h : window.innerHeight * 0.48;
+  }
+
+  function tooClose(box) {
+    var d = displayBox(box);
+    return !!d && d.h > guideHeight() * CLOSE_AT;
+  }
+
+  /* The face box used to be drawn from the detector's numbers, and on a device
+     whose camera does not report the size the page expects it landed beside the
+     student instead of on him. The guide is the furniture now: one clean box,
+     always inside the frame, and the colour and the label carry the state. A
+     box that cannot be wrong beats a box that tracks and sometimes lies. */
+  function markFace() {
+    reticle.dataset.face = '1';
+    reticle.dataset.tone = state === 'unknown' ? 'unknown' : state === 'matched' ? 'matched' : 'seen';
+    tag.dataset.on = '1';
+    tag.textContent = state === 'matched' ? 'متعرّف عليه'
+      : state === 'unknown' ? 'مش متسجل'
+      : 'بنتعرّف…';
+  }
+
+  function clearReticle() {
+    reticle.dataset.face = '0';
+    tag.dataset.on = '0';
+  }
+
+  /* One student at a time, and the kiosk says so rather than picking the
+     nearest face. A student who is greeted while his friend stands beside him
+     walks away believing he was marked; a student told to wait two seconds
+     loses two seconds. The card stays up until there is exactly one face. */
+  function paintCrowd() {
+    if (state === 'crowd') return;
+    state = 'crowd';
+    clearReticle();
+    paint('crowd',
+      '<div class="st" data-tone="waiting"><span class="dot"></span><b>واحد بس</b>' +
+      '<span class="t">استنى اللي جنبك يبعد شوية</span></div>');
+  }
+
+  function paintNoFaceCheck() {
+    paint('error',
+      '<div class="err"><b>مش عارفين نجهّز الكاميرا دلوقتي</b>' +
+      '<p>قول للمستر.</p>' +
+      '<button class="btn-sm" data-reload="1" type="button">حمّل الصفحة تاني</button></div>');
+  }
+
+  var oneFaceStreak = 0;
+
+  /* Standing too close is not a greeting: the face is bigger than the frame,
+     the box cannot be drawn cleanly, and recognition is at its worst. The kiosk
+     asks for a step back instead of pretending it can see. */
+  function paintStepBack() {
+    if (state === 'close') return;
+    state = 'close';
+    clearReticle();
+    paint('close',
+      '<div class="st" data-tone="waiting"><span class="dot"></span><b>ابعد شوية</b>' +
+      '<span class="t">قف بعيد عن الكاميرا شوية</span></div>');
+  }
+
+  /* The kiosk never shows a student the inside of the app. What he can do is on
+     the card; what the teacher can act on is written down here for the admin. */
+  function noteDiagnostic(kind, detail) {
+    try {
+      var key = 'facegate.diag.' + ((session && session.accountId) || 'local');
+      localStorage.setItem(key, JSON.stringify({
+        at: Date.now(), kind: kind, detail: String(detail == null ? '' : detail).slice(0, 300)
+      }));
+    } catch (e) {}
+  }
+
+  /* ---------------- state machine ---------------- */
+
+  function toIdle() {
+    state = 'idle';
+    matchStreak = 0;
+    unknownStreak = 0;
+    paintIdle();
+    clearReticle();
+  }
+
+  /* A short two-note chime, because the student is standing and looking at
+     themselves, not reading the card. Built with WebAudio so there is no
+     audio file to load; if the browser blocks it, the card still tells them. */
+  var actx = null;
+
+  function chime() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!actx) actx = new AC();
+      if (actx.state === 'suspended') actx.resume();
+      var t = actx.currentTime;
+      [880, 1320].forEach(function (f, i) {
+        var o = actx.createOscillator();
+        var g = actx.createGain();
+        var at = t + i * 0.095;
+        o.type = 'sine';
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(0.14, at + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 0.24);
+        o.connect(g);
+        g.connect(actx.destination);
+        o.start(at);
+        o.stop(at + 0.26);
+      });
+    } catch (e) {}
+  }
+
+  // Browsers only start audio after a real touch; the kiosk is touched anyway.
+  ['pointerdown', 'touchstart'].forEach(function (ev) {
+    window.addEventListener(ev, function () {
+      if (!actx) return;
+      if (actx.state === 'suspended') actx.resume();
+    }, { passive: true });
+  });
+
+  function recognise(studentId, via) {
+    var student = store.studentById(studentId);
+    if (!student) return;
+    var now = Date.now();
+
+    if (lastGreet[studentId] && now - lastGreet[studentId] < REPEAT_MS) {
+      // Already greeted a moment ago: let them walk off, don't repeat.
+      state = 'idle';
+      paintIdle();
+      lockUntil = now + 2500;
+      return;
+    }
+
+    var res = store.markAttendance(studentId, { via: via || 'face' });
+    lastGreet[studentId] = now;
+    state = 'matched';
+    lockUntil = now + LOCK_MS;
+    paintMatched(student, res.already);
+    syncReticle();
+    chime();
+    if (navigator.vibrate) { try { navigator.vibrate(28); } catch (e) {} }
+  }
+
+  // Called after the state changes so the reticle and its label agree with the card.
+  function syncReticle() {
+    if (reticle.dataset.face !== '1') return;
+    reticle.dataset.tone = state === 'unknown' ? 'unknown' : state === 'matched' ? 'matched' : 'seen';
+    tag.textContent = state === 'matched' ? 'متعرّف عليه'
+      : state === 'unknown' ? 'مش متسجل'
+      : 'بنتعرّف…';
+  }
+
+  function markUnknown(desc, box) {
+    state = 'unknown';
+    lockUntil = Date.now() + UNKNOWN_MS;
+    // Goes out on its own, with the face in it, nothing to tap. The photo
+    // goes up as a small frame and the teacher gets the link; the store
+    // folds a repeat of the same person into the open notification instead
+    // of stacking a new one.
+    var list = desc ? Array.from(desc) : null;
+    var photos = window.FaceGatePhotos;
+    bestThumb()
+      .then(function (thumb) {
+        if (!thumb) return null;
+        return photos ? photos.upload(thumb) : { url: thumb };
+      })
+      .then(function (photo) {
+        return store.reportUnknown({ photo: photo, descriptor: list });
+      })
+      .catch(function () {
+        try { return store.reportUnknown({ photo: null, descriptor: list }); } catch (e) { return null; }
+      })
+      .then(function (rec) {
+        // Only now, and only if the record is actually in the store, does the
+        // card tell the teacher he was notified. A kiosk that says it when it
+        // is not true teaches him to stop looking.
+        var stored = rec && store.openAlerts().some(function (a) { return a.id === rec.id; });
+        setNotifyLine(stored ? 'ok' : 'fail');
+      });
+    paintUnknown();
+    syncReticle();
+    if (navigator.vibrate) { try { navigator.vibrate([12, 60, 12]); } catch (e) {} }
+  }
+
+  /* The decision is the engine's: a five-frame window, best three averaged,
+     at least three frames agreeing. One frame is a guess. */
+  var session = (face && typeof face.session === 'function') ? face.session() : null;
+  var seenFrames = 0;
+
+  function onDescriptor(d, box) {
+    if (!session) {                    // an engine without session(): old path
+      var hit0 = face.identify(d);
+      if (hit0) { matchStreak++; if (matchStreak >= NEED_MATCH) recognise(hit0.studentId); }
+      else { unknownStreak++; if (unknownStreak >= NEED_UNKNOWN) markUnknown(d, box); }
+      return;
+    }
+
+    seenFrames++;
+    var v = session.push(d);
+    if (v.studentId) {
+      session = face.session();
+      seenFrames = 0;
+      // the decision is the engine's, and it is final: the student stands, is
+      // recognised and walks in. Nothing is asked of him at the door.
+      recognise(v.studentId, 'face');
+      return;
+    }
+    if (state !== 'seen' && seenFrames >= 2) { state = 'seen'; paintSeen(); }
+    // the window has filled with nobody agreeing: that is a stranger
+    if (seenFrames >= 5) markUnknown(d, box);
+  }
+
+  /* The photo the teacher decides on has to be a usable one. One frame is
+     whatever happened to be on screen, so instead the kiosk samples a few
+     while the person is still standing there and keeps the sharpest frame
+     with a face large enough to read: a sharp frame of a turned head is
+     worse than a slightly soft one looking at the camera. */
+  /* Boxes come from the frame the detector saw, which is smaller than the
+     video, so they are mapped back before anything is drawn or cropped. */
+  function toVideoBox(r) {
+    var b = r && (r.box || r);
+    if (!b) return null;
+    var iw = r.imageWidth || 0;
+    var k = iw ? (video.videoWidth || iw) / iw : 1;
+    return { x: b.x * k, y: b.y * k, width: b.width * k, height: b.height * k };
+  }
+
+  function cropThumb(box) {
+    var vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    var pad = 0.22;      // the face with a margin, not the person
+    var bx = box ? Math.max(0, box.x - box.width * pad) : vw * 0.25;
+    var by = box ? Math.max(0, box.y - box.height * pad) : vh * 0.15;
+    var bw = box ? Math.min(vw - bx, box.width * (1 + pad * 2)) : vw * 0.5;
+    var bh = box ? Math.min(vh - by, box.height * (1 + pad * 2)) : vh * 0.6;
+    var c = document.createElement('canvas');
+    // 320 on the long side: this frame has one job, letting a teacher say
+    // "that is Ahmed's brother" at a glance
+    var scale = 320 / Math.max(bw, bh);
+    c.width = Math.round(bw * scale);
+    c.height = Math.round(bh * scale);
+    var cx = c.getContext('2d', { willReadFrequently: true });
+    // The stored frame is the camera's own frame, not the mirrored preview: the
+    // box comes from the unmirrored image, so mirroring here cut the face in half.
+    cx.drawImage(video, bx, by, bw, bh, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  // How much detail the crop actually carries: variance of the Laplacian.
+  // A blurred frame, a frame in motion, or a wall of hair all score low.
+  function sharpness(c) {
+    try {
+      var w = c.width, h = c.height;
+      var d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+      var g = new Float32Array(w * h);
+      for (var i = 0, j = 0; i < d.length; i += 4, j++) {
+        g[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      }
+      var sum = 0, sum2 = 0, n = 0;
+      for (var y = 1; y < h - 1; y++) {
+        for (var x = 1; x < w - 1; x++) {
+          var v = -4 * g[y * w + x] + g[(y - 1) * w + x] + g[(y + 1) * w + x] +
+            g[y * w + x - 1] + g[y * w + x + 1];
+          sum += v; sum2 += v * v; n++;
+        }
+      }
+      if (!n) return 0;
+      var mean = sum / n;
+      return sum2 / n - mean * mean;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // Six frames over about a second, keeping the best-looking one.
+  function bestThumb() {
+    var best = null, bestScore = -1, biggestArea = 0, tries = 0;
+    function step() {
+      if (tries >= 6) return Promise.resolve(best);
+      tries++;
+      return face.detectBox(video).then(function (r) {
+        var b = toVideoBox(r);
+        if (b && b.width > 0) {
+          var area = b.width * b.height;
+          if (area > biggestArea) biggestArea = area;
+          var c = cropThumb(b);
+          if (c) {
+            var aspect = b.width / b.height;                       // a straight-on face is taller than wide
+            var straight = 1 - Math.min(1, Math.abs(aspect - 0.78) / 0.6);
+            var size = Math.min(1, area / (biggestArea || area));
+            var score = Math.min(1, sharpness(c) / 600) * 0.55 + straight * 0.3 + size * 0.15;
+            if (score > bestScore) { bestScore = score; best = c.toDataURL('image/jpeg', 0.72); }
+          }
+        }
+        return new Promise(function (r) { setTimeout(r, 140); }).then(step);
+      }).catch(function () { return best; });
+    }
+    return step();
+  }
+
+  /* A small crop of the face for the teacher's notification. Big enough to
+     recognise someone across a room, small enough that it costs nothing to
+     keep: 160px on the long side, JPEG. */
+  function captureThumb(box) {
+    try {
+      var vw = video.videoWidth, vh = video.videoHeight;
+      if (!vw || !vh) return null;
+      var pad = 0.22;      // the face with a margin, not the person
+      var bx = box ? Math.max(0, box.x - box.width * pad) : vw * 0.25;
+      var by = box ? Math.max(0, box.y - box.height * pad) : vh * 0.15;
+      var bw = box ? Math.min(vw - bx, box.width * (1 + pad * 2)) : vw * 0.5;
+      var bh = box ? Math.min(vh - by, box.height * (1 + pad * 2)) : vh * 0.6;
+      var c = document.createElement('canvas');
+      // 320 on the long side: this frame has one job, letting a teacher say
+    // "that is Ahmed's brother" at a glance
+    var scale = 320 / Math.max(bw, bh);
+      c.width = Math.round(bw * scale);
+      c.height = Math.round(bh * scale);
+      var cx = c.getContext('2d');
+      cx.translate(c.width, 0);
+      cx.scale(-1, 1);                     // the preview is mirrored, so the crop is too
+      cx.drawImage(video, bx, by, bw, bh, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.62);
+    } catch (e) {
+      return null;
+    }
+  }
+
+
+  /* ---------------- loop ---------------- */
+
+  var loopOn = false;
+
+  function loop() {
+    if (loopOn) return;
+    loopOn = true;
+    (function tick() {
+      setTimeout(function () {
+        if (!document.hidden) step();
+        tick();
+      }, TICK);
+    })();
+  }
+
+  var frames = 0;
+  var tensors = null;
+
+  function countTensors() {
+    frames++;
+    if (frames % 50 !== 0) return;
+    var f = window.faceapi;
+    if (!f || !f.tf || !f.tf.memory) return;
+    try { tensors = f.tf.memory().numTensors; } catch (e) { return; }
+    if (/diag/.test(location.search)) console.log('FaceGate tensors', tensors, 'frames', frames);
+  }
+
+  function bootMsg(text) {
+    var el = $('#bootMsg');
+    if (el) el.textContent = text;
+  }
+
+  function step() {
+    if (!camOn || paused || busy || !modelsReady) return;
+    if (video.readyState < 2 || !video.videoWidth) return;
+
+    busy = true;
+    var locked = Date.now() < lockUntil;
+
+    /* While a result is on screen the box is only tracked. Otherwise the kiosk
+       asks how many faces are in the frame before it looks at any of them: one
+       face, two frames in a row, or nobody gets greeted. */
+    if (!locked) {
+      face.faceCount(video).then(function (n) {
+        if (n === 1) oneFaceStreak++; else oneFaceStreak = 0;
+        if (n > 1) { busy = false; paintCrowd(); return; }
+        if (n === 0) {
+          busy = false;
+          clearReticle();
+          if (state !== 'idle') toIdle();
+          return;
+        }
+        if (oneFaceStreak < 2) { busy = false; return; }
+        decide();
+      }).catch(function (e) {
+        busy = false;
+        console.warn('FaceGate count:', e);
+      });
+      return;
+    }
+    decide();
+  }
+
+  function decide() {
+    var locked = Date.now() < lockUntil;
+    (locked ? face.detectBox(video) : face.detect(video)).then(function (det) {
+      busy = false;
+      countTensors();
+      if (!det) {
+        clearReticle();
+        matchStreak = 0;
+        unknownStreak = 0;
+        if (state !== 'idle' && Date.now() >= lockUntil) toIdle();
+        return;
+      }
+      var vbox = toVideoBox(det);
+      if (!locked && tooClose(vbox)) { paintStepBack(); return; }
+      markFace();
+      if (locked || !det.descriptor) return;
+      onDescriptor(det.descriptor, det.box);
+    }).catch(function (e) {
+      busy = false;
+      console.warn('FaceGate step:', e);
+    });
+  }
+
+  /* ---------------- camera ---------------- */
+
+  function camError(e) {
+    noteDiagnostic('camera', (e && (e.name + ': ' + e.message)) || e);
+    camOn = false;
+    stage.dataset.cam = 'off';
+    live.dataset.off = '1';
+    live.querySelector('span').textContent = 'الكاميرا مقفولة';
+    boot.dataset.done = '1';
+    var name = (e && e.name) || '';
+    if (!window.isSecureContext) {
+      paintError('الموقع محتاج https',
+        'المتصفح بيسمح بالكاميرا على المواقع المؤمّنة بس. افتح الصفحة بـ https أو من localhost.', false);
+    } else if (name === 'NotAllowedError' || name === 'SecurityError') {
+      paintError('محتاجين إذن الكاميرا',
+        'من إعدادات المتصفح، اسمح للموقع بالكاميرا، وبعدين جرّب تاني.', true);
+    } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+      paintError('مفيش كاميرا',
+        'المتصفح مش لاقي كاميرا على الجهاز ده.', true);
+    } else {
+      paintError('الكاميرا مش راضية تشتغل',
+        'اقفل أي تطبيق تاني بيستخدم الكاميرا، وبعدين جرّب تاني.', true);
+    }
+  }
+
+  /* The front camera, because the student has to see himself and fix his face
+     before anything fires. `facingMode` is a preference, not a demand: a phone
+     with only a rear camera, or a browser that refuses the constraint, falls
+     back to whatever camera exists instead of dead-ending on a black screen. */
+  var mirror = true;
+
+  function applyFacing(stream) {
+    var track = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+    var settings = {};
+    try { settings = (track && track.getSettings && track.getSettings()) || {}; } catch (e) { settings = {}; }
+    // an unreported facing mode is treated as the front camera, which is the
+    // normal case and the one where mirroring is right
+    mirror = settings.facingMode !== 'environment';
+    stage.dataset.facing = mirror ? 'user' : 'environment';
+  }
+
+  function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return Promise.reject(Object.assign(new Error('no getUserMedia'), { name: 'NotSupported' }));
+    }
+    var want = {
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    };
+    return navigator.mediaDevices.getUserMedia(want)
+      .catch(function (e) {
+        var n = (e && e.name) || '';
+        if (n === 'OverconstrainedError' || n === 'NotFoundError' || n === 'TypeError') {
+          return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        throw e;
+      })
+      .then(function (stream) {
+      applyFacing(stream);
+      video.srcObject = stream;
+      return video.play();
+    }).then(function () {
+      camOn = true;
+      stage.dataset.cam = 'on';
+      live.dataset.off = '0';
+      live.querySelector('span').textContent = 'الكاميرا شغالة';
+      askWakeLock();
+    });
+  }
+
+  function askWakeLock() {
+    // A kiosk phone must not dim while a queue is standing in front of it.
+    if (navigator.wakeLock && navigator.wakeLock.request) {
+      navigator.wakeLock.request('screen').catch(function () {});
+    }
+  }
+
+  /* ---------------- clock ---------------- */
+
+  function tickClock() {
+    var now = new Date();
+    $('#clock').textContent = fmtTime(now);
+    $('#date').textContent = fmtDate(now);
+  }
+
+  /* ---------------- enrolment (settings sheet) ---------------- */
+
+  var enrollBusy = false;
+
+  function enrollFace(name, group, consentBy) {
+    if (enrollBusy) return Promise.resolve({ ok: false, error: 'مشغول' });
+    if (!name || !name.trim()) return Promise.resolve({ ok: false, error: 'اكتب اسم الطالب' });
+    if (!consentBy || !consentBy.trim()) {
+      return Promise.resolve({ ok: false, error: 'اكتب مين وافق من ولي الأمر الأول' });
+    }
+    if (!camOn) return Promise.resolve({ ok: false, error: 'الكاميرا مش شغالة' });
+
+    enrollBusy = true;
+    var attempts = new Array(24).fill(video);
+
+    return face.enrol(attempts, { want: 5, min: 5 }).then(function (r) {
+      enrollBusy = false;
+      if (!r.ok) {
+        var why = (r.refused || []).slice(0, 3).join(' · ');
+        return { ok: false, error: 'مقدرناش ناخد 5 صور واضحة' + (why ? ': ' + why : '') +
+          '. نوّر المكان وخلّي وشك في نص الكادر وجرّب تاني.' };
+      }
+      var student = store.addStudent({
+        name: name.trim(),
+        group: (group || '').trim(),
+        descriptor: r.descriptors[0],
+        descriptors: r.descriptors,
+        consent: { by: consentBy.trim(), relation: null, at: Date.now() }
+      });
+      face.rebuild(store.listStudents());
+      return { ok: true, student: student, shots: r.descriptors.length };
+    });
+  }
+
+  /* ---------------- settings sheet wiring ---------------- */
+
+  var sheetWrap = $('#sheetWrap');
+
+  function openSheet() {
+    paused = true;
+    sheetWrap.hidden = false;
+    requestAnimationFrame(function () { sheetWrap.dataset.open = '1'; });
+    refreshSheet();
+  }
+
+  function closeSheet() {
+    sheetWrap.dataset.open = '0';
+    paused = false;
+    setTimeout(function () { sheetWrap.hidden = true; }, 320);
+  }
+
+  function refreshSheet() {
+    $('#acct').textContent = session.accountName + ' · ' + session.email;
+    var st = store.stats();
+    $('#storeInfo').textContent = st.students + ' طالب · ' + st.today + ' حاضر النهاردة';
+    // Every teacher owns his account, so enrolment is his to do here.
+    $('#enrollBlock').hidden = false;
+  }
+
+  $('#gear').addEventListener('click', openSheet);
+  $('#signOut').addEventListener('click', function () {
+    window.FaceGateAuth.signOut();
+    location.replace('login.html');
+  });
+  $('#sheetClose').addEventListener('click', closeSheet);
+  sheetWrap.addEventListener('click', function (e) {
+    if (e.target === sheetWrap) closeSheet();
+  });
+
+  $('#enrollBtn').addEventListener('click', function () {
+    var btn = this;
+    var msg = $('#enrollMsg');
+    var name = $('#enrollName').value;
+    var group = $('#enrollGroup').value;
+    var consent = $('#enrollConsent').value;
+    if (!consent.trim()) { msg.textContent = 'اكتب مين وافق من ولي الأمر الأول'; return; }
+    btn.disabled = true;
+    msg.textContent = 'خلّي وشك في الكادر… بناخد 3 لقطات';
+    enrollFace(name, group, consent).then(function (r) {
+      btn.disabled = false;
+      if (!r.ok) { msg.textContent = r.error; return; }
+      msg.textContent = 'تم تسجيل ' + r.student.name + '. قف قدام الكاميرا وهيتعرّف عليه.';
+      $('#enrollName').value = '';
+      $('#enrollGroup').value = '';
+      $('#enrollConsent').value = '';
+      refreshSheet();
+    });
+  });
+
+  card.addEventListener('click', function (e) {
+    if (e.target.closest('[data-reload]')) { location.reload(); return; }
+    if (e.target.closest('[data-retry]')) {
+      // A retry that only reopened the camera left a failed engine failure
+      // stuck; the whole bring-up runs again, overlay and all.
+      paintIdle();
+      boot.dataset.done = '0';
+      if (!modelsReady) bootMsg('بننزّل محرك التعرف…');
+      bringUp();
+    }
+  });
+
+  /* ---------------- design-review states ---------------- */
+
+  // Puts the reticle where the guide sits and paints a state without running
+  // the detector. Used for screenshots and design review, not in normal use.
+  function frameOnGuide(tone) {
+    var g = $('#guide');
+    var r = g.getBoundingClientRect();
+    frame.style.width = r.width + 'px';
+    frame.style.height = r.height + 'px';
+    frame.style.transform = 'translate3d(' + r.left.toFixed(1) + 'px,' + r.top.toFixed(1) + 'px,0)';
+    g.style.opacity = '0';
+    reticle.dataset.face = '1';
+    reticle.dataset.tone = tone;
+    tag.dataset.on = '1';
+    tag.textContent = tone === 'unknown' ? 'مش متسجّل'
+      : tone === 'matched' ? 'متعرّف عليه'
+      : 'بنتعرّف…';
+  }
+
+  function demo(name) {
+    paused = true;
+    if (name === 'matched') {
+      state = 'matched';
+      paintMatched({ name: 'أحمد محمود' }, false);
+      frameOnGuide('matched');
+    } else if (name === 'unknown') {
+      state = 'unknown';
+      paintUnknown();
+      frameOnGuide('unknown');
+    } else if (name === 'settings') {
+      openSheet();
+    } else {
+      state = 'idle';
+      paintIdle();
+      clearReticle();
+      $('#guide').style.opacity = '';
+    }
+    return state;
+  }
+
+  /* The teacher's decision has to land back here: the moment he enrols the
+     face or marks it a visitor, this tab reloads the store and rebuilds the
+     matcher, so an enrolled face is recognised from the next frame. */
+  window.addEventListener('storage', function (e) {
+    if (e.key !== store.key) return;
+    var before = store.listStudents().length;
+    store.db = store._load();
+    face.rebuild(store.listStudents());
+    refreshSheet();
+
+    // The teacher may have just enrolled the person standing right here. If
+    // the card says "not enrolled" the kiosk re-checks now, on the next
+    // frame, instead of making them wait out the lock and step back in.
+    if (store.listStudents().length !== before && (state === 'unknown' || state === 'matched')) {
+      lockUntil = 0;
+      matchStreak = 0;
+      unknownStreak = 0;
+      toIdle();
+    }
+  });
+
+  /* ---------------- boot ---------------- */
+
+  tickClock();
+  setInterval(tickClock, 15000);
+  paintIdle();
+  refreshSheet();
+
+  var api = {
+    ready: null,
+    enroll: enrollFace,
+    students: function () { return store.listStudents(); },
+    store: store,
+    snapshot: function () {
+      return {
+        state: state,
+        cam: camOn,
+        models: modelsReady,
+        tensors: tensors,
+        frames: frames,
+        students: store.listStudents().length,
+        today: store.stats().today
+      };
+    },
+    reset: function () {
+      store.reset();
+      face.rebuild([]);
+      lastGreet = {};
+      toIdle();
+      refreshSheet();
+    },
+    pause: function (v) { paused = !!v; },
+    demo: demo,
+    config: function (o) {
+      if (!o) return { needMatch: NEED_MATCH, needUnknown: NEED_UNKNOWN };
+      if (o.needMatch) NEED_MATCH = o.needMatch;
+      if (o.needUnknown) NEED_UNKNOWN = o.needUnknown;
+      return { needMatch: NEED_MATCH, needUnknown: NEED_UNKNOWN };
+    }
+  };
+  window.FaceGate = api;
+
+  var STATIC = /[?&]static=1/.test(location.search);
+
+  /* Camera first, then the engine, and the overlay stays up for both. Hiding it
+     when the camera opens would leave a student standing in front of a card
+     that says «جاهز» while nothing is being detected and nothing is arriving. */
+  function bringUp() {
+    return startCamera()
+      .then(function () {
+        if (STATIC) { boot.dataset.done = '1'; return null; }
+        // two different waits: the bytes for the engine, then the compile.
+        // Saying «بنجهّز الكاميرا» while a download is running is a lie.
+        bootMsg('بننزّل محرك التعرف…');
+        paintWaiting();
+        return face.load();
+      })
+      .then(function () {
+        if (STATIC) return true;
+        bootMsg('بنشغّل الكاميرا…');
+        modelsReady = true;
+        face.rebuild(store.listStudents());
+        // a build that cannot count faces cannot refuse a crowd, so it does not
+        // greet anybody rather than guessing which student it is looking at
+        if (typeof face.faceCount === 'function') paintIdle(); else paintNoFaceCheck();
+        boot.dataset.done = '1';
+        loop();
+        return true;
+      })
+      .catch(function (e) {
+        console.warn('FaceGate bring-up:', (e && e.message) || e);
+        boot.dataset.done = '1';
+        if (!camOn) camError(e);
+        else {
+          noteDiagnostic('engine', (e && e.message) || e);
+          paintError('مش عارفين نجهّز الكاميرا دلوقتي', 'قول للمستر.', 'reload');
+        }
+        return false;
+      });
+  }
+
+  api.ready = bringUp();
+})();

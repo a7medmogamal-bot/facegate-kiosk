@@ -1,0 +1,387 @@
+/* FaceGate — camera kiosk
+   Phone-first. The camera is the page; everything else floats on it. */
+
+:root{
+  --bg:#07080A;
+  --ink:#F7F8F9;
+  --ink-2:rgba(247,248,249,.64);
+  --ink-3:rgba(247,248,249,.40);
+  --lime:#C6F24E;
+  --lime-dim:rgba(198,242,78,.16);
+  --amber:#FFB35C;
+  --amber-dim:rgba(255,179,92,.15);
+  --line:rgba(255,255,255,.10);
+  --glass:rgba(13,15,19,.74);
+  --r-card:26px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+
+html,body{margin:0;height:100%;background:var(--bg);overflow:hidden}
+
+body{
+  font-family:'Alexandria',system-ui,-apple-system,'Segoe UI',sans-serif;
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+  font-feature-settings:"tnum" 1;
+}
+
+button,input{font:inherit;color:inherit}
+
+/* ---------- stage ---------- */
+
+.stage{
+  position:fixed;inset:0;
+  height:100dvh;width:100%;
+  overflow:hidden;
+  background:var(--bg);
+  isolation:isolate;
+}
+
+/* The self-view is mirrored, the way a person expects when they look at
+   themselves, and only when the camera is the front one: a rear camera shows
+   the room as it is, and mirroring it would put the reticle on the wrong side. */
+#cam{
+  position:absolute;inset:0;
+  width:100%;height:100%;
+  object-fit:cover;
+  background:#0B0D11;
+  opacity:0;
+  transition:opacity .7s ease;
+}
+.stage[data-cam="on"] #cam{opacity:1}
+.stage[data-facing="user"] #cam{transform:scaleX(-1)}
+
+.scrim{
+  position:absolute;inset:0;pointer-events:none;
+  background:
+    linear-gradient(to bottom,
+      rgba(4,5,7,.80) 0%,
+      rgba(4,5,7,.28) 16%,
+      rgba(4,5,7,0) 34%,
+      rgba(4,5,7,0) 50%,
+      rgba(4,5,7,.55) 74%,
+      rgba(4,5,7,.92) 100%),
+    radial-gradient(120% 70% at 50% 42%,
+      rgba(4,5,7,0) 42%,
+      rgba(4,5,7,.45) 100%);
+}
+
+/* very light film grain so flat video does not band on OLED */
+.grain{
+  position:absolute;inset:0;pointer-events:none;opacity:.035;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='.55'/></svg>");
+  mix-blend-mode:overlay;
+}
+
+/* ---------- top bar ---------- */
+
+.top{
+  position:absolute;top:0;inset-inline:0;
+  display:flex;justify-content:space-between;align-items:flex-start;
+  padding:calc(env(safe-area-inset-top) + 18px) 20px 0;
+  z-index:3;
+}
+
+.brand{display:flex;align-items:center;gap:10px}
+
+.mark{
+  width:22px;height:22px;flex:0 0 auto;
+  display:grid;place-items:center;
+  color:var(--lime);
+}
+.mark svg{width:22px;height:22px}
+
+.brand-t{display:flex;flex-direction:column;gap:1px}
+.brand-t b{font-size:15px;font-weight:700;letter-spacing:.005em;line-height:1.15}
+.brand-t em{font-size:10px;font-style:normal;color:var(--ink-3);letter-spacing:.01em}
+
+.clock{display:flex;flex-direction:column;align-items:flex-end;gap:1px;text-align:end}
+.clock b{font-size:15px;font-weight:700;letter-spacing:.01em;font-variant-numeric:tabular-nums}
+.clock em{font-size:10px;font-style:normal;color:var(--ink-3)}
+
+/* ---------- reticle ---------- */
+
+.reticle{position:absolute;inset:0;z-index:2;pointer-events:none}
+
+.guide{
+  position:absolute;left:50%;top:37%;
+  width:76%;aspect-ratio:3 / 4;
+  transform:translate(-50%,-50%);
+  border-radius:46px;
+  border:1.5px dashed rgba(255,255,255,.24);
+  box-shadow:inset 0 0 70px rgba(255,255,255,.035);
+  animation:breathe 3.6s var(--ease) infinite;
+  transition:opacity .35s ease, transform .35s var(--ease);
+}
+/* the guide stays: it is the one box on the screen, and it is always inside the
+   frame. The colour says what the kiosk is doing with the face in it. */
+.reticle[data-face="1"] .guide{
+  animation:none;opacity:1;
+  border-style:solid;border-color:rgba(198,242,78,.55);
+  transform:translate(-50%,-50%) scale(1.02);
+  box-shadow:inset 0 0 70px rgba(198,242,78,.06);
+}
+.reticle[data-face="1"][data-tone="seen"] .guide{border-color:rgba(255,255,255,.38)}
+.reticle[data-face="1"][data-tone="unknown"] .guide{
+  border-color:rgba(255,179,92,.6);box-shadow:inset 0 0 70px rgba(255,179,92,.07);
+}
+
+@keyframes breathe{
+  0%,100%{opacity:.75;transform:translate(-50%,-50%) scale(1)}
+  50%{opacity:1;transform:translate(-50%,-50%) scale(1.018)}
+}
+
+.tag{
+  /* a reserved slot under the header: the label never fights the brand line */
+  position:fixed;top:calc(env(safe-area-inset-top) + 58px);left:50%;
+  transform:translateX(-50%) translateY(-6px);
+  opacity:0;pointer-events:none;transition:opacity .18s var(--ease),transform .18s var(--ease);
+  z-index:6;
+  box-shadow:0 2px 10px rgba(0,0,0,.45);
+  display:inline-flex;align-items:center;gap:6px;
+  padding:5px 9px;border-radius:999px;
+  background:rgba(8,10,12,.62);
+  backdrop-filter:blur(10px);
+  border:1px solid var(--line);
+  font-size:10.5px;color:var(--ink-2);white-space:nowrap;
+}
+.tag[data-on="1"]{opacity:1;transform:translateX(-50%)}
+
+/* ---------- dock ---------- */
+
+.dock{
+  position:absolute;inset-inline:0;bottom:0;z-index:4;
+  padding:0 16px calc(env(safe-area-inset-bottom) + 14px);
+  display:flex;flex-direction:column;gap:12px;
+}
+
+.card{
+  border-radius:var(--r-card);
+  background:var(--glass);
+  backdrop-filter:blur(22px) saturate(130%);
+  -webkit-backdrop-filter:blur(22px) saturate(130%);
+  border:1px solid rgba(255,255,255,.09);
+  box-shadow:0 26px 60px -26px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.055);
+  padding:15px 17px;
+  transition:border-color .35s ease,box-shadow .35s ease,background .35s ease,padding .3s var(--ease);
+}
+
+.card[data-mode="idle"]{background:rgba(13,15,19,.55);padding:13px 15px}
+.card[data-mode="matched"]{
+  border-color:rgba(198,242,78,.34);
+  box-shadow:0 26px 60px -26px rgba(0,0,0,.9),0 0 0 1px rgba(198,242,78,.10),inset 0 1px 0 rgba(255,255,255,.06);
+}
+.card[data-mode="unknown"]{
+  border-color:rgba(255,179,92,.45);
+  box-shadow:0 26px 60px -26px rgba(0,0,0,.9),0 0 0 1px rgba(255,179,92,.10),inset 0 1px 0 rgba(255,255,255,.06);
+}
+.card[data-mode="error"]{border-color:rgba(255,255,255,.16)}
+
+.card-in{animation:pop .34s var(--ease) both}
+@keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+/* status line (idle / seen) */
+.st{display:flex;align-items:center;gap:11px;min-height:24px}
+.st b{font-size:15px;font-weight:700;letter-spacing:.005em}
+.st span.t{font-size:13px;color:var(--ink-2);margin-inline-start:2px}
+
+.dot{
+  width:9px;height:9px;border-radius:50%;flex:0 0 auto;
+  background:var(--lime);
+  box-shadow:0 0 0 0 rgba(198,242,78,.45);
+  animation:pulse 2.2s ease-out infinite;
+}
+.st[data-tone="seen"] .dot{background:rgba(255,255,255,.8);animation-duration:1.3s}
+/* the challenge bar: how far the head has turned, so the student knows the
+   camera is waiting for him and not broken */
+.prog{height:4px;border-radius:99px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:10px}
+.prog i{display:block;height:100%;background:var(--lime);border-radius:99px;transition:width .12s linear}
+@keyframes pulse{
+  0%{box-shadow:0 0 0 0 rgba(198,242,78,.4)}
+  70%{box-shadow:0 0 0 9px rgba(198,242,78,0)}
+  100%{box-shadow:0 0 0 0 rgba(198,242,78,0)}
+}
+
+/* recognised / unknown */
+.who{display:flex;align-items:center;gap:13px}
+.badge{
+  width:46px;height:46px;border-radius:50%;flex:0 0 auto;
+  display:grid;place-items:center;
+}
+.badge svg{width:22px;height:22px}
+.badge.ok{background:var(--lime);color:#0B0E07;box-shadow:0 6px 18px -6px rgba(198,242,78,.5)}
+.badge.unk{
+  background:var(--amber-dim);color:var(--amber);
+  border:1px solid rgba(255,179,92,.35);
+  font-size:21px;font-weight:700;
+}
+.who-t{display:flex;flex-direction:column;gap:3px;min-width:0}
+.who-t b{font-size:21px;font-weight:700;line-height:1.2;letter-spacing:.005em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who-t span{font-size:12.5px;color:var(--ink-2);line-height:1.45}
+
+
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:13px}
+.chip{
+  font-size:11.5px;padding:6px 10px;border-radius:9px;
+  background:rgba(255,255,255,.055);
+  border:1px solid rgba(255,255,255,.08);
+  color:var(--ink-2);
+}
+.chip.ok{background:var(--lime-dim);border-color:rgba(198,242,78,.3);color:#DDF9A4}
+.chip.warn{background:var(--amber-dim);border-color:rgba(255,179,92,.3);color:#FFD3A0}
+.sent{display:inline-flex;align-items:center;gap:7px;margin-top:13px;font-size:12px;color:#DDF9A4}
+.sent svg{width:14px;height:14px;flex:none}
+
+.err{display:flex;flex-direction:column;gap:10px}
+.err b{font-size:15px}
+.err p{margin:0;font-size:12.5px;color:var(--ink-2);line-height:1.6}
+.btn-sm{
+  align-self:flex-start;
+  padding:9px 16px;border-radius:11px;border:1px solid var(--line);
+  background:rgba(255,255,255,.06);font-size:13px;font-weight:600;
+}
+
+/* footer */
+.foot{display:flex;align-items:center;justify-content:space-between;padding:0 5px}
+.live{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--ink-3)}
+.live i{width:6px;height:6px;border-radius:50%;background:var(--lime);box-shadow:0 0 8px rgba(198,242,78,.8)}
+.live[data-off="1"] i{background:var(--amber);box-shadow:none}
+
+.gear{
+  width:34px;height:34px;border-radius:50%;
+  display:grid;place-items:center;
+  background:rgba(255,255,255,.06);
+  border:1px solid var(--line);
+  color:var(--ink-3);
+  backdrop-filter:blur(10px);
+}
+.gear svg{width:17px;height:17px}
+
+/* ---------- boot ---------- */
+
+.boot{
+  position:absolute;inset:0;z-index:9;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+  background:var(--bg);
+  transition:opacity .5s ease,visibility .5s;
+}
+.boot b{font-size:13px;font-weight:500;color:var(--ink-2)}
+.boot[data-done="1"]{opacity:0;visibility:hidden}
+.spin{
+  width:26px;height:26px;border-radius:50%;
+  border:2px solid rgba(255,255,255,.14);
+  border-top-color:var(--lime);
+  animation:spin .9s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- settings sheet ---------- */
+
+.sheet-wrap{
+  position:fixed;inset:0;z-index:20;
+  background:rgba(4,5,7,.5);
+  backdrop-filter:blur(6px);
+  display:grid;align-items:end;
+}
+.sheet-wrap[hidden]{display:none}
+
+.sheet{
+  background:#0E1014;
+  border-top:1px solid rgba(255,255,255,.09);
+  border-radius:28px 28px 0 0;
+  padding:20px 20px calc(env(safe-area-inset-bottom) + 24px);
+  display:flex;flex-direction:column;gap:16px;
+  transform:translateY(101%);
+  transition:transform .38s var(--ease);
+  max-height:92dvh;overflow:auto;
+}
+.sheet-wrap[data-open="1"] .sheet{transform:none}
+
+.sheet-head{display:flex;align-items:center;justify-content:space-between}
+.sheet-head h2{margin:0;font-size:17px;font-weight:700}
+.x{
+  width:32px;height:32px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--ink-2);
+}
+.x svg{width:16px;height:16px}
+
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.06)}
+.row-k{font-size:12px;color:var(--ink-3)}
+.row-v{font-size:12.5px;color:var(--ink-2);direction:ltr;unicode-bidi:plaintext}
+.foot-row{margin-top:2px}
+
+.enroll{display:flex;flex-direction:column;gap:9px}
+.enroll h3{margin:0;font-size:14px;font-weight:700}
+.enroll p{margin:0;font-size:12px;color:var(--ink-3);line-height:1.6}
+.enroll input{
+  width:100%;padding:13px 14px;border-radius:13px;
+  background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.09);
+  font-size:14px;outline:none;
+}
+.enroll input:focus{border-color:rgba(198,242,78,.45)}
+.enroll input::placeholder{color:rgba(247,248,249,.3)}
+.btn{
+  width:100%;height:47px;border-radius:14px;border:0;
+  background:var(--lime);color:#0B0E07;font-weight:700;font-size:14.5px;
+}
+.btn.ghost{
+  background:transparent;color:var(--ink-2);
+  border:1px solid var(--line);font-weight:500;font-size:13px;height:44px;
+}
+.btn:disabled{opacity:.45}
+.msg{min-height:16px;font-size:11.5px;color:var(--ink-3);margin:0}
+
+/* ---------- wide screens ---------- */
+
+@media (min-aspect-ratio:1/1){
+  .dock{max-width:560px;margin:0 auto;padding-bottom:26px}
+  .guide{width:26%;top:44%}
+  .top{padding-inline:32px}
+}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
+}
+
+.sent.pending{opacity:.7}
+.sent.ok{color:var(--lime,#C6F24E)}
+.sent.fail{color:#FF9C8E}
+
+/* the camera is live, the engine is still arriving: a dim dot, not the lime
+   one that means the kiosk is watching */
+.st[data-tone="waiting"] .dot{background:rgba(255,255,255,.55);animation-duration:3s}
+
+
+/* ---------- the gate ----------
+   The kiosk's first screen when no teacher is signed in: the sign-in card,
+   on the kiosk's own black, with the brand above it. It is a real screen, not
+   a page that failed to load, so it gets the same care as the camera. */
+.gate{
+  position:fixed;inset:0;z-index:60;
+  display:flex;align-items:center;justify-content:center;
+  padding:24px 18px calc(24px + env(safe-area-inset-bottom));
+  background:var(--bg);
+  overflow-y:auto;
+}
+.gate[hidden]{display:none}
+.gate-in{width:100%;max-width:420px;display:flex;flex-direction:column;gap:16px;min-height:0}
+.gate-brand{display:flex;align-items:center;gap:10px;justify-content:center}
+.gate-brand .mark{
+  width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+  background:var(--lime-dim);color:var(--lime);
+}
+.gate-brand .mark svg{width:19px;height:19px}
+.gate-brand .brand-t{display:flex;flex-direction:column;line-height:1.2}
+.gate-brand .brand-t b{font-size:15px;font-weight:700;letter-spacing:.01em}
+.gate-brand .brand-t em{font-style:normal;font-size:11px;color:var(--ink-3)}
+/* login.css gives .signin a full-viewport height for its own page; inside
+   the gate it is only the card's frame, so the height is handed back */
+.gate .signin{min-height:0;background:transparent;overflow:visible}
+/* the card's own colours come from login.css, scoped under .signin */
+.gate .card{padding:26px 22px;border-radius:24px}

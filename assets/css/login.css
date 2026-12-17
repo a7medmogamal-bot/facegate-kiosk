@@ -1,0 +1,171 @@
+/* FaceGate - sign-in card styles.
+   Every selector here is scoped under `.signin`, so this file can be
+   loaded on the kiosk page as well: the kiosk's own .card, .btn, .err
+   and .who keep their rules, and the sign-in card keeps its own. */
+
+/* FaceGate — sign-in page
+   Phone: brand on top, one card. Desktop: two columns, copy on one side,
+   the card on the other. Same palette as the kiosk. */:root{
+  --bg:#07080A;
+  --ink:#F7F8F9;
+  --ink-2:rgba(247,248,249,.62);
+  --ink-3:rgba(247,248,249,.38);
+  --lime:#C6F24E;
+  --line:rgba(255,255,255,.10);
+  --card:#0E1014;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}.signin *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}.signin, .signin{margin:0;min-height:100%}.signin{
+  font-family:'Alexandria',system-ui,-apple-system,'Segoe UI',sans-serif;
+  background:var(--bg);
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+  font-feature-settings:"tnum" 1;
+  min-height:100dvh;
+  position:relative;
+  overflow-x:hidden;
+}
+
+/* faint reticle in the background, the same shape as the kiosk frame */.signin::before{
+  content:"";
+  position:fixed;
+  inset:-34% -18% auto auto;
+  width:min(90vw,1040px);
+  height:min(90vw,1040px);
+  border-radius:64px;
+  border:1px solid rgba(198,242,78,.07);
+  box-shadow:0 0 140px rgba(198,242,78,.05) inset;
+  transform:rotate(-12deg);
+  pointer-events:none;
+}.signin::after{
+  content:"";
+  position:fixed;
+  inset:auto auto -30% -20%;
+  width:min(80vw,900px);
+  height:min(80vw,900px);
+  border-radius:50%;
+  background:radial-gradient(circle at 50% 50%, rgba(198,242,78,.07), transparent 62%);
+  pointer-events:none;
+}.signin .wrap{
+  position:relative;
+  min-height:100dvh;
+  display:flex;
+  flex-direction:column;
+  gap:0;
+  padding:calc(env(safe-area-inset-top) + 22px) 20px calc(env(safe-area-inset-bottom) + 20px);
+  align-content:start;
+}
+
+/* ---------- brand ---------- */.signin .brand{display:flex;align-items:center;gap:10px}.signin .mark{width:26px;height:26px;color:var(--lime);display:grid;place-items:center}.signin .mark svg{width:26px;height:26px}.signin .brand-t{display:flex;flex-direction:column;gap:1px}.signin .brand-t b{font-size:15px;font-weight:700;letter-spacing:.005em;line-height:1.15}.signin .brand-t em{font-size:10px;font-style:normal;color:var(--ink-3)}
+
+/* ---------- pitch ---------- */.signin .pitch h1{
+  font-size:30px;
+  line-height:1.32;
+  font-weight:700;
+  letter-spacing:-.01em;
+  margin:34px 0 12px;
+}.signin .lede{
+  margin:0;
+  font-size:14px;
+  line-height:1.85;
+  color:var(--ink-2);
+  max-width:44ch;
+}.signin .points{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:10px}.signin .points li{
+  display:flex;align-items:center;gap:9px;
+  font-size:12.5px;color:var(--ink-3);
+}.signin .points i{
+  width:5px;height:5px;border-radius:50%;
+  background:var(--lime);flex:0 0 auto;
+  box-shadow:0 0 8px rgba(198,242,78,.55);
+}
+
+/* ---------- card ---------- */.signin .panel{margin-top:30px;display:flex;flex-direction:column;flex:1}.signin .card{
+  margin:auto 0;
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:24px;
+  padding:22px 20px;
+  box-shadow:0 30px 80px -40px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.04);
+}.signin .card h2{margin:0 0 6px;font-size:19px;font-weight:700;letter-spacing:-.005em}.signin .card .sub{margin:0 0 20px;font-size:12.5px;line-height:1.7;color:var(--ink-3)}.signin .btn{
+  width:100%;height:50px;border-radius:14px;border:0;
+  display:flex;align-items:center;justify-content:center;gap:10px;
+  font-size:14.5px;font-weight:600;
+  cursor:pointer;
+  text-decoration:none;
+}.signin .btn.google{
+  background:#fff;color:#1B1D1F;
+  box-shadow:0 10px 26px -14px rgba(255,255,255,.35);
+  transition:transform .18s var(--ease),box-shadow .18s var(--ease);
+}.signin .btn.google:active{transform:scale(.985)}.signin .btn.google[disabled]{opacity:.6;cursor:default}.signin .btn.primary{background:var(--lime);color:#0B0E07;font-weight:700}.signin .btn.ghost{
+  background:transparent;color:var(--ink-2);
+  border:1px solid var(--line);height:44px;font-size:13px;font-weight:500;
+  margin-top:9px;
+}.signin .gsi{display:flex;justify-content:center}.signin .gsi[hidden]{display:none}.signin .fine{
+  margin:14px 0 0;
+  font-size:11.5px;line-height:1.7;color:var(--ink-3);
+  text-align:center;
+}.signin .demo{
+  margin-top:16px;
+  border-top:1px dashed rgba(255,255,255,.10);
+  padding-top:14px;
+  display:grid;gap:9px;
+}.signin .demo[hidden]{display:none}.signin .demo-k{font-size:10.5px;color:rgba(255,179,92,.85);text-align:center}.signin .demo-b{display:flex;gap:8px}.signin .demo-b button{
+  flex:1;height:38px;border-radius:11px;
+  background:rgba(255,255,255,.05);
+  border:1px solid var(--line);
+  color:var(--ink-2);font-size:12.5px;cursor:pointer;
+}
+
+
+/* ---------- naming the account ---------- */.signin #nameStep[hidden]{display:none}.signin .mini{
+  display:flex;align-items:center;gap:10px;
+  margin:0 0 18px;padding:9px 11px;
+  background:rgba(255,255,255,.035);
+  border:1px solid var(--line);border-radius:12px;
+}.signin .mini .ini{
+  width:30px;height:30px;border-radius:50%;flex:0 0 auto;
+  display:grid;place-items:center;
+  background:rgba(198,242,78,.12);color:var(--lime);
+}.signin .mini .ini svg{width:17px;height:17px}.signin .mini-t{display:flex;flex-direction:column;gap:1px;min-width:0}.signin .mini-t b{font-size:12px;font-weight:600;direction:ltr;text-align:end;unicode-bidi:plaintext;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.signin .mini-t em{font-size:10px;font-style:normal;color:var(--ink-3)}.signin .lbl{display:block;font-size:11.5px;font-weight:600;color:var(--ink-2);margin:0 0 8px}.signin .inp{
+  width:100%;height:52px;border-radius:14px;
+  background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.12);
+  color:var(--ink);font-family:inherit;font-size:15px;font-weight:600;
+  padding:0 14px;outline:none;
+  transition:border-color .16s var(--ease),background .16s var(--ease);
+}.signin .inp::placeholder{color:rgba(247,248,249,.26);font-weight:400}.signin .inp:focus{border-color:rgba(198,242,78,.55);background:rgba(198,242,78,.05)}.signin .hint{margin:10px 0 16px;font-size:11.5px;line-height:1.75;color:var(--ink-3)}.signin .err{
+  margin:14px 0 0;font-size:12px;line-height:1.7;
+  color:#FFC7A8;background:rgba(255,179,92,.10);
+  border:1px solid rgba(255,179,92,.25);
+  border-radius:12px;padding:10px 12px;
+}.signin .err[hidden]{display:none}.signin .keep{margin:18px 0 0;font-size:10.5px;color:rgba(247,248,249,.28);text-align:center}
+
+/* ---------- signed in ---------- */.signin .signed[hidden]{display:none}.signin .who{display:flex;align-items:center;gap:12px;margin-bottom:18px}.signin .who img[hidden]{display:none}.signin .who img, .signin .who .ini{
+  width:44px;height:44px;border-radius:50%;flex:0 0 auto;object-fit:cover;
+  display:grid;place-items:center;
+  background:rgba(198,242,78,.12);color:var(--lime);
+  font-size:16px;font-weight:700;
+}.signin .who .ini svg{width:22px;height:22px}.signin .who-t{display:flex;flex-direction:column;gap:2px;min-width:0}.signin .who-t b{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.signin .who-t span{font-size:11.5px;color:var(--ink-3);direction:ltr;text-align:end;unicode-bidi:plaintext}.signin .role{
+  margin-inline-start:auto;flex:0 0 auto;
+  font-size:10.5px;padding:5px 9px;border-radius:8px;
+  background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--ink-3);
+}.signin .role[data-admin="1"]{background:rgba(198,242,78,.14);border-color:rgba(198,242,78,.3);color:#DDF9A4}.signin .foot{
+  margin:0;
+  padding-top:18px;text-align:center;
+  font-size:10.5px;color:rgba(247,248,249,.22);
+}
+
+/* ---------- desktop ---------- */
+
+@media (min-width:980px){.signin .wrap{
+    display:grid;
+    grid-template-columns:1fr 440px;
+    align-items:center;
+    align-content:center;
+    gap:72px;
+    max-width:1020px;
+    margin:0 auto;
+    padding:48px 40px;
+    min-height:100dvh;
+  }.signin .pitch h1{font-size:44px;line-height:1.24;margin:40px 0 16px}.signin .lede{font-size:15px}.signin .points{margin-top:28px;gap:12px}.signin .points li{font-size:13px}.signin .panel{margin-top:0;display:block;flex:none}.signin .card{margin:0;padding:28px 26px;border-radius:26px}.signin .card h2{font-size:21px}.signin .foot{margin:22px 0 0;padding-top:0}
+}

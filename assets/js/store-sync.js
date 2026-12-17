@@ -1,0 +1,397 @@
+/* FaceGate — the Firebase layer
+   ------------------------------------------------------------------
+   The teacher's data lives on the device first: the store the whole admin
+   already uses is synchronous, and every screen reads it without waiting for a
+   network. This file adds a mirror of that store in Firestore, so two devices
+   see the same account, and keeps the app working when the network does not.
+
+   Nothing else in the app changes: attach() hooks the one function every write
+   already goes through (_save), so there is no list of mutations to keep in
+   step, and a write the local store accepted is never lost because an upload
+   failed.
+
+   One document per row, because a teacher with two hundred students and a year
+   of attendance is several megabytes and a Firestore document holds one:
+     accounts/{accountId}/students/{studentId}
+     accounts/{accountId}/attendance/{rowId}   and the same for payments,
+     alerts, groups, sessions, contacts.
+
+   With no projectId in config.js, attach() reports 'off' and the app runs
+   exactly as it does today, on the device.
+*/
+(function () {
+  'use strict';
+
+  var COLLECTIONS = ['students', 'groups', 'sessions', 'attendance', 'payments', 'alerts', 'contacts'];
+
+  /* ---------------- Firestore's typed values ---------------- */
+
+  function enc(v) {
+    if (v === null || v === undefined) return { nullValue: null };
+    if (typeof v === 'string') return { stringValue: v };
+    if (typeof v === 'boolean') return { booleanValue: v };
+    if (typeof v === 'number') {
+      return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    }
+    if (Array.isArray(v)) return { arrayValue: { values: v.map(enc) } };
+    if (typeof v === 'object') {
+      var fields = {};
+      Object.keys(v).forEach(function (k) { fields[k] = enc(v[k]); });
+      return { mapValue: { fields: fields } };
+    }
+    return { stringValue: String(v) };
+  }
+
+  function dec(v) {
+    if (!v || typeof v !== 'object') return null;
+    if ('nullValue' in v) return null;
+    if ('stringValue' in v) return v.stringValue;
+    if ('booleanValue' in v) return v.booleanValue;
+    if ('integerValue' in v) return Number(v.integerValue);
+    if ('doubleValue' in v) return Number(v.doubleValue);
+    if ('timestampValue' in v) return v.timestampValue;
+    if ('arrayValue' in v) return ((v.arrayValue && v.arrayValue.values) || []).map(dec);
+    if ('mapValue' in v) {
+      var out = {};
+      var f = (v.mapValue && v.mapValue.fields) || {};
+      Object.keys(f).forEach(function (k) { out[k] = dec(f[k]); });
+      return out;
+    }
+    return null;
+  }
+
+  /* Firestore refuses an array inside an array, and a student carries five
+     descriptors of 512 numbers each. They travel as base64 of the raw float
+     bytes: 2.7 KB per descriptor instead of about 10 KB of JSON, and no nested
+     array anywhere. The app's own shape is unchanged: pack on the way out,
+     unpack on the way in. */
+  function packVec(arr) {
+    if (!Array.isArray(arr)) return arr;
+    try {
+      var f = new Float32Array(arr);
+      var bytes = new Uint8Array(f.buffer);
+      var bin = '';
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    } catch (e) { return arr; }
+  }
+
+  function unpackVec(v) {
+    if (typeof v !== 'string') return v;
+    try {
+      var bin = atob(v);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return Array.from(new Float32Array(bytes.buffer));
+    } catch (e) { return v; }
+  }
+
+  function packRow(row) {
+    if (!row || typeof row !== 'object') return row;
+    var o = {};
+    Object.keys(row).forEach(function (k) { o[k] = row[k]; });
+    if (Array.isArray(o.descriptors)) o.descriptors = o.descriptors.map(packVec);
+    if (Array.isArray(o.descriptor)) o.descriptor = packVec(o.descriptor);
+    return o;
+  }
+
+  function unpackRow(row) {
+    if (!row || typeof row !== 'object') return row;
+    var o = {};
+    Object.keys(row).forEach(function (k) { o[k] = row[k]; });
+    if (Array.isArray(o.descriptors)) o.descriptors = o.descriptors.map(unpackVec);
+    if (typeof o.descriptor === 'string') o.descriptor = unpackVec(o.descriptor);
+    return o;
+  }
+
+  function fieldsToObj(doc) {
+    var out = {};
+    var f = (doc && doc.fields) || {};
+    Object.keys(f).forEach(function (k) { out[k] = dec(f[k]); });
+    return out;
+  }
+
+  function objToDoc(obj) {
+    var fields = {};
+    Object.keys(obj).forEach(function (k) { if (obj[k] !== undefined) fields[k] = enc(obj[k]); });
+    return { fields: fields };
+  }
+
+  /* ---------------- the REST client ---------------- */
+
+  function Firestore(cfg) {
+    this.cfg = cfg;
+    this.base = (cfg.endpoint || 'https://firestore.googleapis.com/v1') +
+      '/projects/' + encodeURIComponent(cfg.projectId) +
+      '/databases/(default)/documents';
+  }
+
+  Firestore.prototype = {
+    _q: function () {
+      // An ID token is what Firestore wants. The API key alone only works with
+      // rules that let anyone in, which is not a thing to recommend, so it is
+      // used only when there is no token at all.
+      return this.cfg.idToken ? '' : ('?key=' + encodeURIComponent(this.cfg.apiKey || ''));
+    },
+    _headers: function () {
+      var h = { 'Content-Type': 'application/json' };
+      if (this.cfg.idToken) h.Authorization = 'Bearer ' + this.cfg.idToken;
+      return h;
+    },
+    list: function (path) {
+      var self = this;
+      var rows = [];
+      function page(token) {
+        var url = self.base + '/' + path + self._q() + (token ? '&pageToken=' + encodeURIComponent(token) : '');
+        return fetch(url, { headers: self._headers() }).then(function (r) {
+          if (r.status === 404) return { documents: [] };
+          if (!r.ok) throw new Error('firestore list ' + path + ' ' + r.status);
+          return r.json();
+        }).then(function (j) {
+          (j.documents || []).forEach(function (d) { rows.push(unpackRow(fieldsToObj(d))); });
+          if (j.nextPageToken) return page(j.nextPageToken);
+          return rows;
+        });
+      }
+      return page(null);
+    },
+    put: function (path, obj) {
+      return fetch(this.base + '/' + path + this._q(), {
+        method: 'PATCH', headers: this._headers(), body: JSON.stringify(objToDoc(obj))
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.text().then(function (t) {
+            throw new Error('firestore put ' + path + ' ' + r.status + ' ' + t.slice(0, 160));
+          });
+        }
+        return true;
+      });
+    },
+    del: function (path) {
+      return fetch(this.base + '/' + path + this._q(), { method: 'DELETE', headers: this._headers() })
+        .then(function (r) {
+          if (!r.ok && r.status !== 404) throw new Error('firestore delete ' + path + ' ' + r.status);
+          return true;
+        });
+    }
+  };
+
+  /* ---------------- the mirror ---------------- */
+
+  function rowId(coll, row, i) {
+    return String(row.id || row.key || (coll + '_' + i));
+  }
+
+  function index(db) {
+    var out = {};
+    COLLECTIONS.forEach(function (coll) {
+      var m = {};
+      (db[coll] || []).forEach(function (row, i) { m[rowId(coll, row, i)] = row; });
+      out[coll] = m;
+    });
+    return out;
+  }
+
+  function attach(store, opts) {
+    opts = opts || {};
+    var cfg = {
+      /* The path is accounts/{uid}: the signed-in user's Firebase UID and
+         nothing else. It is the only thing separating one teacher's two
+         hundred students from another's, so it is never a configured name and
+         never the email address. Firestore rules must refuse any other uid. */
+      uid: (opts.uid || '').trim(),
+      projectId: (opts.projectId || '').trim(),
+      apiKey: (opts.apiKey || '').trim(),
+      idToken: opts.idToken || '',
+      endpoint: opts.endpoint || ''
+    };
+    var state = { mode: (cfg.projectId && cfg.uid) ? 'idle' : 'off', lastPush: null, lastPull: null, error: null, pending: 0 };
+    if (!cfg.projectId || !cfg.uid) {
+      return {
+        state: state,
+        start: function () { return Promise.resolve('off'); },
+        push: function () { return Promise.resolve(false); },
+        pull: function () { return Promise.resolve(null); },
+        destroy: function () {}
+      };
+    }
+
+    var fs = new Firestore(cfg);
+    var root = 'accounts/' + encodeURIComponent(cfg.uid);
+    /* Nothing is known to be on the server yet: the first push sends what the
+       device has, and a pull that finds rows replaces it. Starting from
+       index(store.db) would mean a fresh account uploaded nothing until the
+       teacher happened to change something. */
+    var pushed = {};
+    var timer = null, busy = false, again = false;
+
+    function snapshot() { return index(store.db); }
+
+    function push() {
+      if (busy) { again = true; return Promise.resolve(false); }
+      busy = true;
+      var next = snapshot();
+      var jobs = [];
+      COLLECTIONS.forEach(function (coll) {
+        var before = pushed[coll] || {};
+        var after = next[coll] || {};
+        Object.keys(after).forEach(function (id) {
+          if (JSON.stringify(after[id]) !== JSON.stringify(before[id])) {
+            jobs.push(fs.put(root + '/' + coll + '/' + encodeURIComponent(id), packRow(after[id])));
+          }
+        });
+        Object.keys(before).forEach(function (id) {
+          if (!after[id]) jobs.push(fs.del(root + '/' + coll + '/' + encodeURIComponent(id)));
+        });
+      });
+      state.pending = jobs.length;
+      if (!jobs.length) { busy = false; return Promise.resolve(true); }
+      return Promise.all(jobs).then(function () {
+        pushed = next;
+        state.mode = 'synced';
+        state.lastPush = Date.now();
+        state.error = null;
+        state.pending = 0;
+        busy = false;
+        if (again) { again = false; return push(); }
+        return true;
+      }).catch(function (e) {
+        // the local write stands; the next tick tries the same rows again
+        state.mode = 'error';
+        state.error = String((e && e.message) || e);
+        state.pending = 0;
+        busy = false;
+        throw e;
+      });
+    }
+
+    function soon() {
+      if (state.mode === 'synced') state.mode = 'pending';
+      if (timer) return;
+      timer = setTimeout(function () {
+        timer = null;
+        push().catch(function () {});
+      }, opts.debounceMs || 900);
+    }
+
+    function pull() {
+      var paths = COLLECTIONS.map(function (coll) { return root + '/' + coll; });
+      return Promise.all(paths.map(function (p) { return fs.list(p); })).then(function (lists) {
+        var db = {};
+        COLLECTIONS.forEach(function (coll, i) { db[coll] = lists[i]; });
+        state.lastPull = Date.now();
+        return db;
+      });
+    }
+
+    /* Which of two copies of the same row is newer. Every row the store saves
+       carries updatedAt; older rows fall back to their own timestamps. */
+    function rowTime(row) {
+      return Number(row && (row.updatedAt || row.at || row.createdAt || 0)) || 0;
+    }
+
+    /* A pull must never drop a row this device has and the cloud has not seen:
+       that row is a lesson the teacher already took. Rows only here are kept and
+       go up with the push that follows; a row in both keeps the newer copy. */
+    function mergeCollection(coll, localRows, remoteRows) {
+      var out = remoteRows.slice();
+      var pos = {};
+      remoteRows.forEach(function (row, i) { pos[rowId(coll, row, i)] = i; });
+      var stats = { localOnly: 0, keptLocal: 0, tookRemote: 0 };
+      localRows.forEach(function (row, i) {
+        var id = rowId(coll, row, i);
+        if (pos[id] === undefined) { out.push(row); stats.localOnly++; return; }
+        if (rowTime(row) > rowTime(out[pos[id]])) { out[pos[id]] = row; stats.keptLocal++; }
+        else stats.tookRemote++;
+      });
+      return { rows: out, stats: stats };
+    }
+
+    /* First run on a new device, and every load after it: pull, merge, push what
+       the cloud lacks. The device's rows are never thrown away to make room for
+       the cloud's. */
+    function start(onHydrate) {
+      return pull().then(function (remote) {
+        var remoteCount = 0;
+        COLLECTIONS.forEach(function (coll) { remoteCount += (remote[coll] || []).length; });
+
+        /* nothing in the cloud yet: this device is the truth and it goes up */
+        if (!remoteCount) {
+          return push().then(function () { return 'pushed'; });
+        }
+
+        var merged = {};
+        var total = { localOnly: 0, keptLocal: 0, tookRemote: 0 };
+        COLLECTIONS.forEach(function (coll) {
+          var r = mergeCollection(coll, store.db[coll] || [], remote[coll] || []);
+          merged[coll] = r.rows;
+          total.localOnly += r.stats.localOnly;
+          total.keptLocal += r.stats.keptLocal;
+          total.tookRemote += r.stats.tookRemote;
+        });
+        COLLECTIONS.forEach(function (coll) { store.db[coll] = merged[coll]; });
+        /* written down on the device too, so the next boot with no network opens
+           on the merged roster instead of an empty page. quiet: this is adopting
+           other devices' rows, not editing them, so nothing is re-stamped. */
+        try { store._save({ quiet: true }); } catch (e) {}
+
+        /* what the server held, so the push that follows sends exactly what it
+           lacks: the local-only rows and the rows this device edited later */
+        pushed = {};
+        COLLECTIONS.forEach(function (coll) {
+          var m = {};
+          (remote[coll] || []).forEach(function (row, i) { m[rowId(coll, row, i)] = row; });
+          pushed[coll] = m;
+        });
+
+        state.merge = total;
+        state.mode = 'pending';
+        return push().then(function () {
+          state.lastPull = Date.now();
+          if (typeof onHydrate === 'function') onHydrate(store.db);
+          return 'merged';
+        }).catch(function (e) {
+          /* the merged rows are safe on the device; the next write retries */
+          state.mode = 'error';
+          state.error = String((e && e.message) || e);
+          if (typeof onHydrate === 'function') onHydrate(store.db);
+          return 'merged-offline';
+        });
+      }).catch(function (e) {
+        state.mode = 'error';
+        state.error = String((e && e.message) || e);
+        return 'offline';
+      });
+    }
+
+    // every write in the store goes through _save: one hook, nothing to forget
+    var origSave = store._save;
+    store._save = function () {
+      var r = origSave.apply(store, arguments);
+      soon();
+      return r;
+    };
+
+    return {
+      state: state,
+      start: start,
+      push: push,
+      pull: pull,
+      /* the SDK refreshes the token on its own schedule; the mirror is told
+         when it has a new one, so an upload never goes out with a stale one */
+      setToken: function (t) { cfg.idToken = t || ''; },
+      destroy: function () {
+        store._save = origSave;
+        if (timer) clearTimeout(timer);
+      }
+    };
+  }
+
+  window.FaceGateSync = {
+    attach: attach,
+    Firestore: Firestore,
+    enc: enc, dec: dec, fieldsToObj: fieldsToObj, objToDoc: objToDoc,
+    packRow: packRow, unpackRow: unpackRow,
+    collections: COLLECTIONS
+  };
+})();
