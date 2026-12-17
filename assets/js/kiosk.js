@@ -43,6 +43,11 @@
   var session = window.FaceGateAuth.session();
   if (!session || !window.FaceGateAuth.named(session)) { openGate(); return; }
 
+  /* Firebase owns the session when a project is configured: a browser whose
+     Firebase user is gone goes back to the sign-in card instead of standing at
+     a camera that cannot write anything. */
+  window.FaceGateAuth.watchFirebase();
+
   // Every teacher's data is its own: the store is keyed by the account.
   var store = new window.FaceGateStore.LocalStore(session.accountId, session.accountName);
 

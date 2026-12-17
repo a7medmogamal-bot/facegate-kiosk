@@ -13,13 +13,9 @@
                   unknown face stays on this device as a small local image
                   instead of being uploaded, so the notification still works.
 
-   3. googleClientId — Google Cloud console > APIs & services > Credentials >
-                  OAuth client ID (Web application). Add the site's domain
-                  to Authorised JavaScript origins. Set it below, in this
-                  file: it is a public identifier that ships in the browser
-                  anyway, so it is not kept in a Vercel environment variable.
-                  Empty means the Google sign-in button explains that it is
-                  not configured yet.
+   Nothing else needs pasting. Sign-in is Firebase Authentication's own Google
+   provider, so there is no OAuth client id of ours: the deployment's domain
+   only has to be listed in the Firebase project's Authorized domains.
 */
 
 window.FaceGateConfig = {
@@ -44,7 +40,6 @@ window.FaceGateConfig = {
     ? { auth: 'http://127.0.0.1:9099', firestore: 'http://127.0.0.1:8181/v1', projectId: 'demo-facegate' }
     : null,
 
-  /* paste the Google OAuth client id between these quotes, nothing else */
-  googleClientId: ''
+  /* Sign-in is Firebase's Google provider; there is no client id to set here. */
 
 };

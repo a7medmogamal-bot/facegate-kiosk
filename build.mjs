@@ -12,8 +12,10 @@
    Import the repository with the default settings and it works too: the
    committed env.js is empty, so an unknown face stays on the device as a
    small local image instead of being uploaded, and everything else is the
-   same. The Google client id is not built: it is set directly in
-   assets/js/config.js.
+   same.
+
+   Sign-in is Firebase Authentication's own Google provider, so there is no
+   OAuth client id and nothing else is built here.
 */
 import { writeFileSync } from 'node:fs';
 

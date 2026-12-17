@@ -21,6 +21,12 @@ the Imgbb key:
 
 The build writes only `assets/js/env.js`. Everything else is already here.
 
+## Sign-in
+
+Firebase Authentication's own Google provider. There is no OAuth client id to
+set: the site's domain only has to be listed in the Firebase project under
+Authentication → Settings → Authorized domains.
+
 ## What this repository does not contain
 
 No teacher dashboard, no admin page, no face models for enrolment: the engine

@@ -9,13 +9,14 @@
    that the session is kept on the device for 30 days so a phone that
    lives in the centre does not ask again every morning.
 
-   Sign-in is Google Identity Services. Until an OAuth client id exists
-   (CONFIG.googleClientId), the login page offers a demo account so the
-   flow can be walked end to end; the moment the id is filled in, the
-   real Google button replaces it.
+   Sign-in is Firebase Authentication's own Google provider: the SDK opens the
+   popup, owns the user, the token and its refresh, and hands us the uid that
+   Firestore rules check. There is no OAuth client id of our own to paste
+   anywhere: the only thing a deployment needs is its domain listed in the
+   Firebase project's Authorized domains.
 
-   Firebase Auth, when it arrives, replaces signInGoogle() and read()
-   with the same methods and nothing else in the app changes.
+   Until a Firebase project is configured, the login page offers a demo account
+   so a lesson can be run on a device with no setup at all.
 */
 
 (function () {
@@ -27,7 +28,6 @@
   var SITE = window.FaceGateConfig || {};
   var CONFIG = {
     // Comes from config.js, the one place keys are pasted.
-    googleClientId: SITE.googleClientId || '',
     firebaseApiKey: (SITE.firebase && SITE.firebase.apiKey) || '',
     days: 30
   };
@@ -200,48 +200,26 @@
     return s;
   }
 
-  function decodeJwt(token) {
-    var part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    var json = decodeURIComponent(atob(part).split('').map(function (c) {
-      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-    }).join(''));
-    return JSON.parse(json);
-  }
-
-  function loadGis() {
-    if (window.google && window.google.accounts) return Promise.resolve();
-    return new Promise(function (resolve, reject) {
-      var s = document.createElement('script');
-      s.src = 'https://accounts.google.com/gsi/client';
-      s.async = true;
-      s.defer = true;
-      s.onload = resolve;
-      s.onerror = function () { reject(new Error('gis failed to load')); };
-      document.head.appendChild(s);
-    });
-  }
-
-  // Resolves with the stored session, or rejects with a readable reason.
-  function signInGoogle() {
-    if (!CONFIG.googleClientId) return Promise.reject(new Error('no-client-id'));
-    return loadGis().then(function () {
-      return new Promise(function (resolve, reject) {
-        window.google.accounts.id.initialize({
-          client_id: CONFIG.googleClientId,
-          callback: function (res) {
-            try {
-              var p = decodeJwt(res.credential);
-              resolve(write({ email: p.email, name: p.name, picture: p.picture, sub: p.sub }));
-            } catch (e) { reject(e); }
-          },
-          auto_select: false,
-          cancel_on_tap_outside: true
-        });
-        window.google.accounts.id.prompt(function (n) {
-          if (n.isNotDisplayed && n.isNotDisplayed()) reject(new Error('google prompt blocked'));
-          if (n.isSkippedMoment && n.isSkippedMoment()) reject(new Error('dismissed'));
-        });
-      });
+  /* With Firebase configured, Firebase decides whether this browser is signed
+     in. Our own record only carries the name and the tenant key, and it lives
+     for thirty days, so it can outlive the session it was written for: a phone
+     signed out elsewhere, or a token Firebase has already dropped, would still
+     find a session here and open a page that cannot save anything. So the page
+     asks the SDK, and a browser with no user goes back to the sign-in card. */
+  function watchFirebase() {
+    if (!firebaseOn()) return;
+    if (!fbInit()) return;
+    var auth = window.firebase.auth();
+    auth.onAuthStateChanged(function (u) {
+      if (u) { saveFbUser(u); return; }
+      // the SDK resolves the redirect result before it reports no user; give it
+      // a moment so a sign-in that just completed is never mistaken for a stale
+      // record
+      setTimeout(function () {
+        if (auth.currentUser) return;
+        localStorage.removeItem(SESSION);
+        if (location.pathname.indexOf('login') < 0) location.replace('login.html');
+      }, 1200);
     });
   }
 
@@ -252,14 +230,12 @@
     named: named,
     nameAccount: nameAccount,
     write: write,
-    loadGis: loadGis,
-    signInGoogle: signInGoogle,
     signOut: signOut,
     fbToken: fbToken,
     firebaseOn: firebaseOn,
     signInFirebase: signInFirebase,
+    watchFirebase: watchFirebase,
     uid: function () { var s = read(); return (s && s.uid) || ''; },
-    requireSession: requireSession,
-    googleReady: function () { return !!CONFIG.googleClientId; }
+    requireSession: requireSession
   };
 })();

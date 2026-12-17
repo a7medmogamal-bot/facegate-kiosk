@@ -29,7 +29,6 @@
     '<p class="sub" id="cardSub">بحساب جوجل. أول ما تدخل، ' + DEST + ' بتفتح على طول.</p>' +
 
     '<div id="signIn" hidden>' +
-      '<div id="gsi" class="gsi"></div>' +
       '<button class="btn google" id="googleBtn" type="button">' +
         '<svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">' +
           '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>' +
@@ -90,11 +89,17 @@
     if (/operation-not-allowed|configuration-not-found|no-firebase/.test(code)) {
       return 'الدخول بجوجل لسه متفعّلش في Firebase. فعّل جوجل من Authentication.';
     }
-    if (/unauthorized-domain/.test(code)) return 'الدومين ده مش مضاف في Authorized domains في Firebase.';
+    if (/unauthorized-domain/.test(code)) {
+      return 'الدومين ده مش مسموح في Firebase. افتح Firebase Console → Authentication → ' +
+        'Settings → Authorized domains → Add domain وحط ' + location.hostname + ' وبعدها جرّب تاني.';
+    }
+    if (/operation-not-allowed/.test(code)) {
+      return 'جوجل مش مفعّل في Firebase. افتح Firebase Console → Authentication → Sign-in method → ' +
+        'Google → Enable وبعدها جرّب تاني.';
+    }
     if (/popup-closed-by-user|cancelled-popup-request|dismissed/.test(code)) return 'الدخول اتلغى. جرّب تاني.';
     if (/popup-blocked/.test(code)) return 'المتصفح قفل النافذة. افتح الصفحة في تاب لوحدها وجرّب.';
     if (/network-request-failed/.test(code)) return 'النت مش راضي يوصل. جرّب تاني.';
-    if (/no-client-id/.test(code)) return 'الدخول بجوجل لسه مش متظبط على الموقع ده.';
     return 'الدخول بجوجل مش راضي يشتغل. جرّب تاني بعد شوية.';
   }
 
@@ -121,7 +126,9 @@
       if (!s) {
         only('signIn');
         $('#cardTitle').textContent = 'ادخل بحسابك';
-        $('#cardSub').textContent = 'بحساب جوجل. أول ما تدخل، ' + DEST + ' بتفتح على طول.';
+        $('#cardSub').textContent = A.firebaseOn()
+          ? 'بحساب جوجل. أول ما تدخل، ' + DEST + ' بتفتح على طول.'
+          : 'الدخول التجريبي شغال على الجهاز ده. لما تضيف Firebase، الدخول بجوجل بيشتغل.';
         return;
       }
       if (!A.named(s)) {
@@ -173,63 +180,20 @@
       });
     }
 
-    function startGis() {
-      busy = true;
-      $('#googleBtn').disabled = true;
-      A.signInGoogle().then(function (s) {
-        busy = false;
-        $('#googleBtn').disabled = false;
-        return afterSignIn(s);
-      }).catch(function (e) {
-        busy = false;
-        $('#googleBtn').disabled = false;
-        fail(fbMessage(e));
-      });
-    }
-
     $('#googleBtn').addEventListener('click', function () {
       if (busy) return;
       clearErr();
-      if (A.firebaseOn()) return startFirebase();
-      if (A.googleReady()) return startGis();
-      $('#demo').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      fail('لسه مفيش معرّف جوجل على الموقع، استخدم الدخول التجريبي تحت.');
+      return startFirebase();
     });
 
-    /* Google's own button is only rendered on the older path, where there is a
-       client id and no Firebase project: that path proves the email but
-       produces no uid, so the account stays on the device. */
-    if (!A.firebaseOn() && A.googleReady()) {
-      $('#googleBtn').hidden = true;
-      var gsi = $('#gsi');
-      gsi.hidden = false;
-      A.loadGis().catch(function () {}).then(function () {
-        if (!window.google) return;
-        window.google.accounts.id.initialize({
-          client_id: A.CONFIG.googleClientId,
-          callback: function (res) {
-            try {
-              var part = res.credential.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-              var p = JSON.parse(decodeURIComponent(atob(part).split('').map(function (c) {
-                return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-              }).join('')));
-              afterSignIn(A.write({ email: p.email, name: p.name, picture: p.picture, sub: p.sub }));
-            } catch (e) { fail('مش قادرين نقرا حساب جوجل.'); }
-          }
-        });
-        window.google.accounts.id.renderButton(gsi, {
-          type: 'standard', theme: 'filled_white', size: 'large',
-          shape: 'pill', text: 'signin_with', logo_alignment: 'center',
-          locale: 'ar', width: 320
-        });
-      });
-    }
-
-    /* The demo line is the fallback until a Google path exists. With Firebase
-       configured but Google not enabled yet, it says that instead of pretending
-       the button will work. */
-    if (opts.hideDemo) $('#demo').hidden = true;
-    if (A.firebaseOn()) $('#demoWhy').textContent = 'الدخول بجوجل لسه مش متظبط — دخول تجريبي';
+    /* Two states, and the card has to be honest in both. Firebase configured:
+       the Google button is the way in and the demo line is not offered at all.
+       No Firebase: there is nothing to sign in to, so the Google button is not
+       shown and the demo line is what runs a lesson on this device. */
+    var fb = A.firebaseOn();
+    $('#googleBtn').hidden = !fb;
+    if (opts.hideDemo || fb) $('#demo').hidden = true;
+    else $('#demoWhy').textContent = 'مفيش Firebase على الموقع ده — دخول تجريبي';
 
     $('#demo').addEventListener('click', function (e) {
       var b = e.target.closest('[data-demo]');
