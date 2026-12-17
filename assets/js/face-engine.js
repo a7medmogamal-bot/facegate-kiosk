@@ -36,10 +36,14 @@
     detSize: 320,           // detector input, padded to a multiple of 32
     scoreThreshold: 0.5,    // detector confidence floor
     nmsThreshold: 0.4,
-    // Measured, not copied from a library default. On 150 enrolled identities
-    // against 60 strangers, this is the point where strangers were accepted
-    // 1.3% of the time; it is cosine 0.374 written as a distance
+    // Measured, not copied from a library default. The engine agent's sweep on
+    // 150 enrolled identities against 60 strangers put 1.12 at a 1.3% single
+    // frame stranger-accept rate; it is cosine 0.374 written as a distance
     // (distance = sqrt(2 - 2*cos), so 0 = same face and 2 = opposite).
+    // Kept at 1.12 on the engine agent's own sweep: loosening it to 1.40 buys
+    // 1.3 points of recognition for fourteen times the false accepts, and at
+    // 1.50 a 150-person gallery goes from one look-alike pair to ninety-one.
+    // The gain has to come from the decision rule and from capture, not here.
     matchThreshold: 1.12,
     duplicateThreshold: 0.89,  // cosine 0.6: the same face under two names
     embSize: 112,
@@ -291,8 +295,22 @@
   /* Measured, not guessed. The first value here refused a third of realistic
    * kiosk frames for glare: at 0.06 only 65% of 1500 kiosk frames passed, at
    * 0.20 92% do, and a frame a fifth blown out or crushed is genuinely unusable.
-   * Sharpness 25 sits below the 5th percentile of real frames (39). */
-  var GATE = { sharp: 25, dark: 55, bright: 200, clipped: 0.20, yaw: 0.35, faceFraction: 0.18 };
+   *
+   * Sharpness 25 was too strict for the frames a phone at a door actually
+   * produces. Measured on the evaluation photographs, a face held still but
+   * one pixel soft (a student moving, not posing) reads 15.7-17 and its
+   * descriptor still matches at 0.93, and a face at half the frame width reads
+   * 18-23 and matches at 1.07: both are usable and both were being binned
+   * before any comparison happened. Two pixels of blur reads 6-15 and its
+   * descriptor is as far from the student as a stranger is (1.18-1.35), so it
+   * is genuinely unusable. 12 sits between the two with margin either side.
+   * Darkness 55 likewise binned a frame at mean 51 whose descriptor matches at
+   * 0.92; 45 keeps it and still refuses a dark room.
+   *
+   * This gate is the enrolment gate only: at the door a frame is embedded and
+   * compared whatever its sharpness, so a soft frame there costs accuracy, not
+   * a turn. */
+  var GATE = { sharp: 12, dark: 45, bright: 200, clipped: 0.20, yaw: 0.35, faceFraction: 0.18 };
 
   function gate(q, frameW) {
     if (!q) return { ok: false, why: 'no face' };

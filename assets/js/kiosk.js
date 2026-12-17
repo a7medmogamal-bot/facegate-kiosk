@@ -87,6 +87,7 @@
   var REPEAT_MS = 120000;  // same student not greeted twice inside 2 min
   var NEED_MATCH = 2;      // consecutive hits before we believe a match
   var NEED_UNKNOWN = 3;    // consecutive misses before we say "unknown"
+  var SEEN_LIMIT = 10;     // frames a face may stand there before it is a stranger
 
   var state = 'idle';      // idle | seen | matched | unknown | error
   var lockUntil = 0;
@@ -386,6 +387,18 @@
       : 'بنتعرّف…';
   }
 
+  /* The window votes on one attempt. Carrying a failed attempt's misses into
+     the next one made a single soft start permanent: every later frame still
+     saw five misses, so the kiosk reported a stranger again and again without
+     ever looking at the new frames. */
+  function resetSession() {
+    if (face && typeof face.session === 'function') faceSession = face.session();
+    else faceSession = null;
+    seenFrames = 0;
+    matchStreak = 0;
+    unknownStreak = 0;
+  }
+
   function markUnknown(desc, box) {
     state = 'unknown';
     lockUntil = Date.now() + UNKNOWN_MS;
@@ -442,8 +455,10 @@
       return;
     }
     if (state !== 'seen' && seenFrames >= 2) { state = 'seen'; paintSeen(); }
-    // the window has filled with nobody agreeing: that is a stranger
-    if (seenFrames >= 5) markUnknown(d, box);
+    /* A stranger is a face that has had two full windows of chances and still
+       has nobody agreeing. Five frames was one window, and it condemned a
+       student whose first frames were soft because he was still walking up. */
+    if (seenFrames >= SEEN_LIMIT) { resetSession(); markUnknown(d, box); }
   }
 
   /* The photo the teacher decides on has to be a usable one. One frame is
@@ -832,6 +847,19 @@
     return (s && s.name) || id || '';
   }
 
+  /* The check reports a band, not a bare number. A distance near the threshold
+     is not automatically a bad enrolment: it is also exactly where a good
+     enrolment lands when the frame itself is soft. The bands say which of the
+     two it is, in words a teacher can act on, and they are relative to
+     whatever threshold ships so the sentence cannot go stale. */
+  function checkBand(d, t) {
+    if (d == null) return { cls: 'msg warn', text: 'مفيش طالب قريب من الوش ده. لو ده طالب عندك، سجّله من فوق.' };
+    if (d < t * 0.8) return { cls: 'msg ok', text: 'تمام، وشك مسجل كويس.' };
+    if (d <= t) return { cls: 'msg warn', text: 'قريب من الحد، سجل تاني في نور أحسن.' };
+    if (d <= t * 1.3) return { cls: 'msg warn', text: 'مش متطابق.' };
+    return { cls: 'msg warn', text: 'التسجيل نفسه مش واضح، سجل وشك تاني.' };
+  }
+
   function paintCheck(r) {
     var msg = $('#checkMsg');
     msg.className = 'msg';
@@ -840,27 +868,12 @@
       msg.textContent = 'مفيش وش واضح قدام الكاميرا. خلّي الطالب يقف قصادها في نور كويس وجرّب تاني.';
       return;
     }
-    var bar = n2(r.threshold);
-    if (r.accepted && r.distance != null) {
-      var who = nameOf(r.studentId);
-      if (r.distance <= r.threshold * 0.8) {
-        msg.className = 'msg ok';
-        msg.textContent = 'تمام. ' + who + ' اتقرا بمسافة ' + n2(r.distance) + ' والحد ' + bar +
-          '، فالوش متسجل كويس.';
-      } else {
-        msg.className = 'msg warn';
-        msg.textContent = who + ' بيتعرف عليه، بس المسافة ' + n2(r.distance) + ' قريبة من الحد ' + bar +
-          '. الأفضل تسجّل وشه تاني في نور أحسن.';
-      }
-      return;
-    }
-    msg.className = 'msg warn';
-    if (r.nearest && r.nearestDistance != null) {
-      msg.textContent = 'أقرب طالب ' + nameOf(r.nearest) + ' بمسافة ' + n2(r.nearestDistance) +
-        ' والحد ' + bar + '. يعني الوش ده مش بيطابق اللي متسجل، فسجّله تاني.';
-    } else {
-      msg.textContent = 'مفيش طالب قريب من الوش ده. لو ده طالب عندك، سجّله من فوق.';
-    }
+    /* selfCheck() reports the distance to the nearest student whether or not it
+       was inside the threshold, so one field covers both cases. */
+    var band = checkBand(r.distance, r.threshold);
+    var who = r.accepted ? nameOf(r.studentId) : (r.nearest ? nameOf(r.nearest) : '');
+    msg.className = band.cls;
+    msg.textContent = (who ? who + ': ' : '') + band.text;
   }
 
   function runSelfCheck() {
@@ -1093,6 +1106,9 @@
     },
     pause: function (v) { paused = !!v; },
     demo: demo,
+    /* the self-check's four bands, exposed so they can be tested without a
+       camera: same function the sheet paints from, so a test cannot drift */
+    checkBand: checkBand,
     config: function (o) {
       if (!o) return { needMatch: NEED_MATCH, needUnknown: NEED_UNKNOWN };
       if (o.needMatch) NEED_MATCH = o.needMatch;
