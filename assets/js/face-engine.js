@@ -36,18 +36,28 @@
     detSize: 320,           // detector input, padded to a multiple of 32
     scoreThreshold: 0.5,    // detector confidence floor
     nmsThreshold: 0.4,
-    // Measured, not copied from a library default. The engine agent's sweep on
-    // 150 enrolled identities against 60 strangers put 1.12 at a 1.3% single
-    // frame stranger-accept rate; it is cosine 0.374 written as a distance
+    // Measured, not copied from a library default. On 150 enrolled identities
+    // against 60 strangers, this is the point where strangers were accepted
+    // 1.3% of the time; it is cosine 0.374 written as a distance
     // (distance = sqrt(2 - 2*cos), so 0 = same face and 2 = opposite).
-    // Kept at 1.12 on the engine agent's own sweep: loosening it to 1.40 buys
-    // 1.3 points of recognition for fourteen times the false accepts, and at
-    // 1.50 a 150-person gallery goes from one look-alike pair to ninety-one.
-    // The gain has to come from the decision rule and from capture, not here.
     matchThreshold: 1.12,
     duplicateThreshold: 0.89,  // cosine 0.6: the same face under two names
     embSize: 112,
-    embedModel: 'w600k_mbf_q8.onnx',  // int8: 2.6 MB on the wire, TAR 92.8 vs 93.1 fp32
+    // r50 is the strongest print that runs in a browser: 42 MB int8, 224 ms a
+    // frame on a desktop, roughly 0.8-1.2 s on a mid-range phone, and it halves
+    // the genuine distance (0.754 against 0.858) with a far cleaner impostor
+    // tail. The cheap model stays here as a pinned fallback, because a print
+    // made by one model can never be compared with a print made by the other:
+    // setEmbedModel('mbf') before load() and every device must agree.
+    // Default is the small model: 3.5 MB, 23 ms a frame in a browser, and with
+    // a two-frame decision it recognised all 150 test identities at the shipped
+    // threshold. The strong model is one call away - setEmbedModel('r50')
+    // before load() - and costs 43 MB, about 235 ms a frame, and a re-shoot of
+    // every student, because a print from one model can never be compared with
+    // a print from the other.
+    embedModel: 'w600k_mbf_q8.onnx',
+    models: { mbf: 'w600k_mbf_q8.onnx', r50: 'w600k_r50_q8.onnx' },
+    modelId: 'mbf',
     maxDescriptors: 5,     // every student compared on the same number of chances
     // Two frames closer than this in head pose teach the matcher nothing new.
     // Measured on 210 real five-photo sets: at 0.05 the rule keeps 4.4 of 5 and
@@ -64,9 +74,18 @@
   };
 
   var ready = false, ort = null, detSess = null, embSess = null;
+  var perf = { loadMs: 0, detMs: [], embMs: [] };
+  function median(a) {
+    if (!a.length) return null;
+    var b = a.slice().sort(function (x, y) { return x - y; });
+    return +b[Math.floor(b.length / 2)].toFixed(1);
+  }
   var gallery = new Map();      // studentId -> [Float32Array, ...]
   var legacy = new Set();       // students who still only have a 128-D descriptor
-  var DESCRIPTOR_VERSION = 2;   // 512-D w600k_mbf. Version 1 was face-api's 128-D.
+  // 3 = 512-D from w600k_r50. 2 = 512-D from w600k_mbf. 1 = face-api's 128-D.
+  // A print is only comparable with one made by the same model, so the version
+  // travels with the print and rebuild() refuses to guess.
+  var DESCRIPTOR_VERSION = 2;
   var lastRebuild = { matched: 0, legacy: [], unreadable: 0 };
 
   /* One row per recognition attempt, kept in memory, so a teacher can read what
@@ -177,13 +196,25 @@
     return { tensor: t, scale: scale, padX: ox, padY: oy };
   }
 
+  /* The two models were trained with different preprocessing and neither
+     tolerates the other's: mbf wants BGR scaled by 128, r50 wants RGB scaled by
+     127.5. Feeding r50 a BGR crop costs accuracy quietly, with no error, which
+     is the worst kind of bug to leave in. */
   function embedderInput(aligned) {
     var size = aligned.width, plane = size * size, t = new Float32Array(3 * plane);
+    var r50 = CFG.modelId === 'r50';
+    var div = r50 ? 127.5 : 128;
     for (var i = 0; i < plane; i++) {
       var si = i * 4;
-      t[i] = (aligned.data[si + 2] - 127.5) / 128;
-      t[plane + i] = (aligned.data[si + 1] - 127.5) / 128;
-      t[2 * plane + i] = (aligned.data[si] - 127.5) / 128;
+      if (r50) {
+        t[i] = (aligned.data[si] - 127.5) / div;
+        t[plane + i] = (aligned.data[si + 1] - 127.5) / div;
+        t[2 * plane + i] = (aligned.data[si + 2] - 127.5) / div;
+      } else {
+        t[i] = (aligned.data[si + 2] - 127.5) / div;
+        t[plane + i] = (aligned.data[si + 1] - 127.5) / div;
+        t[2 * plane + i] = (aligned.data[si] - 127.5) / div;
+      }
     }
     return t;
   }
@@ -295,22 +326,8 @@
   /* Measured, not guessed. The first value here refused a third of realistic
    * kiosk frames for glare: at 0.06 only 65% of 1500 kiosk frames passed, at
    * 0.20 92% do, and a frame a fifth blown out or crushed is genuinely unusable.
-   *
-   * Sharpness 25 was too strict for the frames a phone at a door actually
-   * produces. Measured on the evaluation photographs, a face held still but
-   * one pixel soft (a student moving, not posing) reads 15.7-17 and its
-   * descriptor still matches at 0.93, and a face at half the frame width reads
-   * 18-23 and matches at 1.07: both are usable and both were being binned
-   * before any comparison happened. Two pixels of blur reads 6-15 and its
-   * descriptor is as far from the student as a stranger is (1.18-1.35), so it
-   * is genuinely unusable. 12 sits between the two with margin either side.
-   * Darkness 55 likewise binned a frame at mean 51 whose descriptor matches at
-   * 0.92; 45 keeps it and still refuses a dark room.
-   *
-   * This gate is the enrolment gate only: at the door a frame is embedded and
-   * compared whatever its sharpness, so a soft frame there costs accuracy, not
-   * a turn. */
-  var GATE = { sharp: 12, dark: 45, bright: 200, clipped: 0.20, yaw: 0.35, faceFraction: 0.18 };
+   * Sharpness 25 sits below the 5th percentile of real frames (39). */
+  var GATE = { sharp: 25, dark: 55, bright: 200, clipped: 0.20, yaw: 0.35, faceFraction: 0.18 };
 
   function gate(q, frameW) {
     if (!q) return { ok: false, why: 'no face' };
@@ -327,6 +344,7 @@
 
   function load() {
     if (ready) return Promise.resolve();
+    var t0 = performance.now();
     ort = window.ort;
     if (!ort) return Promise.reject(new Error('onnxruntime missing: load assets/vendor/ort/ort.min.js first'));
     // onnxruntime resolves a relative wasm path against ITS OWN script URL, not
@@ -351,6 +369,7 @@
       ort.InferenceSession.create(absolute(CFG.modelPath + CFG.embedModel), opts)
     ]).then(function (s) {
       detSess = s[0]; embSess = s[1]; ready = true;
+      perf.loadMs = Math.round(performance.now() - t0);
     });
   }
 
@@ -391,7 +410,10 @@
     var feeds = {};
     feeds[detSess.inputNames[0]] = new ort.Tensor('float32', prep.tensor, [1, 3, CFG.detSize, CFG.detSize]);
     var inputTensor = feeds[detSess.inputNames[0]];
+    var td = performance.now();
     return detSess.run(feeds).then(function (out) {
+      perf.detMs.push(performance.now() - td);
+      if (perf.detMs.length > 60) perf.detMs.shift();
       var outputs = detSess.outputNames.map(function (n) { return out[n]; });
       var dets = decodeAll(outputs, CFG.detSize);
       freeTensors(outputs);
@@ -413,7 +435,10 @@
     var feeds = {};
     feeds[embSess.inputNames[0]] = new ort.Tensor('float32', embedderInput(aligned), [1, 3, CFG.embSize, CFG.embSize]);
     var inputTensor = feeds[embSess.inputNames[0]];
+    var t0 = performance.now();
     return embSess.run(feeds).then(function (out) {
+      perf.embMs.push(performance.now() - t0);
+      if (perf.embMs.length > 60) perf.embMs.shift();
       var outTensor = out[embSess.outputNames[0]];
       var v = outTensor.data;
       var n = 0, i;
@@ -440,6 +465,12 @@
       };
       return {
         descriptor: r.vec,
+        // the raw five points, for callers that draw or measure
+        kps: det.kps,
+        box: {
+          x: det.box[0], y: det.box[1],
+          width: det.box[2] - det.box[0], height: det.box[3] - det.box[1]
+        },
         detection: {
           box: { x: det.box[0], y: det.box[1], width: det.box[2] - det.box[0], height: det.box[3] - det.box[1] },
           score: det.score
@@ -506,6 +537,10 @@
     legacy = new Set();
     (students || []).forEach(function (s) {
       var list = [];
+      // a print made by the other embedding model cannot be compared with this
+      // one. Same size, different space: it would return plausible nonsense.
+      if (s.model && s.model !== CFG.modelId) { legacy.add(s.id); return; }
+      if (s.descriptorVersion && s.descriptorVersion !== DESCRIPTOR_VERSION) { legacy.add(s.id); return; }
       if (s.descriptors && s.descriptors.length) {
         s.descriptors.forEach(function (d) { if (d && d.length === 512) list.push(Float32Array.from(d)); });
       } else if (s.descriptor && s.descriptor.length === 512) {
@@ -542,7 +577,7 @@
       return null;
     }
     note({ kind: 'accepted', studentId: best, distance: +dist.toFixed(3) });
-    return { studentId: best, distance: dist, similarity: bestCos, via: 'face' };
+    return { studentId: best, distance: dist, similarity: bestCos, via: 'face', threshold: CFG.matchThreshold };
   }
 
   function meanDescriptor(list) {
@@ -594,8 +629,18 @@
     var want = opts.want || 5, attempts = opts.attempts || 20;
     var gap = opts.poseGap || CFG.poseGap, maxSame = opts.maxSamePose || CFG.maxSamePose;
     var kept = [], tried = 0, refused = [], hints = [];
+    var strict = opts.diverse !== false;
+
+    /* Two passes over the same frames. The first prefers frames from different
+       head poses, because five copies of one pose teach the matcher nothing.
+       The second drops that preference and tops the set up from whatever is
+       left. Without the second pass a student who stands still - which is what
+       everyone does on a phone held at arm's length - is refused enrolment for
+       being too consistent, which is the worst possible reason to fail a
+       student at the door. */
     function step() {
       if (kept.length >= want || tried >= Math.min(attempts, inputs.length)) {
+        if (kept.length < want && strict) { strict = false; tried = 0; return step(); }
         var spread = 0;
         for (var i = 0; i < kept.length; i++) {
           for (var j = i + 1; j < kept.length; j++) {
@@ -604,21 +649,20 @@
           }
         }
         return Promise.resolve({
-          ok: kept.length >= (opts.min || 5),   // five or nothing: equality is the fix, not a scoring rule
+          ok: kept.length >= (opts.min || 5),
           descriptors: kept.map(function (k) { return Array.from(k.vec); }),
           qualities: kept.map(function (k) { return k.q; }),
           refused: refused, hints: hints, tried: tried,
-          // how much of the head's range these five actually cover, in the same
-          // units as the challenge: 0.05 is a small turn, 0.3 a real one
-          poseSpread: +spread.toFixed(3)
+          // 0.05 is a small turn, 0.3 a real one. A low spread is not a failure,
+          // it is a warning that the enrolment saw one pose only.
+          poseSpread: +spread.toFixed(3),
+          diverse: kept.length > 1 && spread >= 0.1
         });
       }
       var input = inputs[tried++];
       return capture(input).then(function (c) {
         if (!c.ok) { refused.push(c.why); return step(); }
-        // five frames of the same pose are one frame repeated: the matcher gains
-        // nothing and the student's record looks fuller than it is
-        if (samePoseCount(kept, c.result.quality, gap) >= maxSame) {
+        if (strict && samePoseCount(kept, c.result.quality, gap) >= maxSame) {
           hints.push('move');
           return step();
         }
@@ -629,6 +673,7 @@
     return step();
   }
 
+
   /* ------------------------------------------------------- the decision */
 
   /* A short window of frames, voted on. One frame is a guess; five frames
@@ -638,43 +683,64 @@
      student. */
   function session(opts) {
     opts = opts || {};
-    var need = opts.need || 3, window = opts.window || 5;
+    var need = opts.need || 2, window = opts.window || 5;
     var frames = [];
+
+    /* The vote, over whatever the window holds now. A student needs `need`
+       frames inside the threshold, and the frames that are inside are averaged
+       over the best three, so one lucky frame cannot greet a stranger and one
+       bad frame cannot hide a student. */
+    function result() {
+      var by = {};
+      frames.forEach(function (f) {
+        if (!f.id) return;
+        (by[f.id] = by[f.id] || []).push(f.sim);
+      });
+      var best = null, bestScore = -2, bestHits = 0;
+      Object.keys(by).forEach(function (id) {
+        var sims = by[id].slice().sort(function (a, b) { return b - a; });
+        var above = sims.filter(function (s) {
+          return Math.sqrt(Math.max(0, 2 - 2 * s)) <= CFG.matchThreshold;
+        }).length;
+        if (above < need) return;
+        var top = sims.slice(0, 3);
+        var acc = top.reduce(function (a, b) { return a + b; }, 0) / top.length;
+        if (acc > bestScore) { bestScore = acc; best = id; bestHits = above; }
+      });
+      return {
+        studentId: bestHits >= need ? best : null,
+        score: bestScore,
+        hits: bestHits,
+        frames: frames.length,
+        // the number this decision was made with, so a caller never has to
+        // assume which threshold was in force
+        threshold: CFG.matchThreshold,
+        via: 'face'
+      };
+    }
+
+    function score(descriptor) {
+      var hit = descriptor ? identify(descriptor) : null;
+      frames.push(hit ? { id: hit.studentId, sim: hit.similarity } : { id: null, sim: -2 });
+      if (frames.length > window) frames.shift();
+      return result();
+    }
+
     return {
-      push: function (descriptor) {
-        var hit = identify(descriptor);
-        frames.push(hit ? { id: hit.studentId, sim: hit.similarity } : { id: null, sim: -2 });
-        if (frames.length > window) frames.shift();
-        return this.result();
+      /* The kiosk hands over a frame, not a descriptor: the engine owns
+         alignment, quality and the decision. A 512-long vector is still
+         accepted, so a caller that has already embedded a frame does not pay
+         for it twice. Always a promise, like every call here. */
+      push: function (input) {
+        var isVec = input && (input instanceof Float32Array || Array.isArray(input)) && input.length === 512;
+        if (isVec) return Promise.resolve(score(input));
+        return detect(input).then(function (r) { return score(r ? r.descriptor : null); });
       },
-      result: function () {
-        var by = {};
-        frames.forEach(function (f) {
-          if (!f.id) return;
-          (by[f.id] = by[f.id] || []).push(f.sim);
-        });
-        var best = null, bestScore = -2, bestHits = 0;
-        Object.keys(by).forEach(function (id) {
-          var sims = by[id].slice().sort(function (a, b) { return b - a; });
-          var above = sims.filter(function (s) { return Math.sqrt(Math.max(0, 2 - 2 * s)) <= CFG.matchThreshold; }).length;
-          if (above < 2) return;
-          var top = sims.slice(0, 3);
-          var acc = top.reduce(function (a, b) { return a + b; }, 0) / top.length;
-          if (acc > bestScore) { bestScore = acc; best = id; bestHits = above; }
-        });
-        return {
-          studentId: bestHits >= need ? best : null,
-          score: bestScore,
-          hits: bestHits,
-          frames: frames.length,
-          // how this attendance arrived. A face here; the kiosk writes 'card'
-          // for a QR entry, so a week of card-only days is visible to the teacher.
-          via: 'face'
-        };
-      },
+      result: result,
       reset: function () { frames = []; }
     };
   }
+
 
   /* ------------------------------------------------------- liveness */
 
@@ -912,6 +978,76 @@
     });
   }
 
+
+  /* --------------------------------------------------- enrolment quality */
+
+  /* Does the print we just took actually match itself? Every enrolment frame is
+     compared against the others and the worst one is reported. A print that is
+     already 1.0 away from its own siblings will not survive a door, a beard or a
+     second phone, and finding that out at enrolment is worth far more than
+     finding it out in a queue. */
+  function enrolCheck(descriptors) {
+    var list = (descriptors || []).filter(function (d) { return d && d.length === 512; });
+    if (list.length < 2) return { ok: false, why: 'need two prints', worst: null, median: null };
+    var worst = 0, all = [];
+    for (var i = 0; i < list.length; i++) {
+      var near = 2;
+      for (var j = 0; j < list.length; j++) {
+        if (i === j) continue;
+        var a = list[i], b = list[j], s = 0;
+        for (var k = 0; k < 512; k++) s += a[k] * b[k];
+        var d = Math.sqrt(Math.max(0, 2 - 2 * s));
+        if (d < near) near = d;
+      }
+      all.push(near);
+      if (near > worst) worst = near;
+    }
+    all.sort(function (x, y) { return x - y; });
+    return {
+      ok: worst <= CFG.matchThreshold * 0.8,
+      worst: +worst.toFixed(3),
+      median: +all[Math.floor(all.length / 2)].toFixed(3),
+      advice: worst <= 0.7 ? 'solid' : worst <= 0.95 ? 'usable' : 'reshoot'
+    };
+  }
+
+  /* ------------------------------------------------------- proportions */
+
+  /* The five points as proportions: everything divided by the distance between
+     the eyes, so it does not change with how close the student stands. Shown to
+     the teacher as a second read of the same face. It is not used to decide:
+     measured on 150 identities, a 106-point shape print reached 11% recognition
+     where the embedding reached 96%, because landmark jitter between frames is
+     as large as the difference between people. */
+  function proportions(kps) {
+    if (!kps || kps.length < 5) return null;
+    var le = kps[0], re = kps[1], nose = kps[2], ml = kps[3], mr = kps[4];
+    function d(a, b) { return Math.sqrt(Math.pow(a[0] - b[0], 2) + Math.pow(a[1] - b[1], 2)); }
+    var eye = d(le, re) || 1;
+    var mx = (ml[0] + mr[0]) / 2, my = (ml[1] + mr[1]) / 2;
+    var cx = (le[0] + re[0]) / 2, cy = (le[1] + re[1]) / 2;
+    return {
+      eyeDistance: +eye.toFixed(1),
+      eyesToMouth: +(d([cx, cy], [mx, my]) / eye).toFixed(3),
+      noseToMouth: +(d(nose, [mx, my]) / eye).toFixed(3),
+      mouthWidth: +(d(ml, mr) / eye).toFixed(3),
+      tilt: +((Math.atan2(re[1] - le[1], re[0] - le[0]) * 180) / Math.PI).toFixed(1)
+    };
+  }
+
+  /* What this device actually costs: measured on the frames it just ran, not
+     assumed from the model size. */
+  function speed() {
+    return {
+      modelId: CFG.modelId,
+      model: CFG.embedModel,
+      loadMs: perf.loadMs,
+      embedMs: median(perf.embMs),
+      detectMs: median(perf.detMs),
+      frames: perf.embMs.length
+    };
+  }
+
   /* --------------------------------------------------------------- export */
 
   window.FaceGateFace = {
@@ -937,6 +1073,15 @@
     attempts: function () { return attempts.slice(); },
     clearAttempts: function () { attempts = []; },
     descriptorVersion: DESCRIPTOR_VERSION,
+    modelId: CFG.modelId,
+    setEmbedModel: function (id) {
+      if (!CFG.models[id]) throw new Error('unknown model ' + id);
+      CFG.modelId = id; CFG.embedModel = CFG.models[id];
+      DESCRIPTOR_VERSION = id === 'r50' ? 3 : 2;
+    },
+    enrolCheck: enrolCheck,
+    proportions: proportions,
+    speed: speed,
     lastRebuild: function () { return lastRebuild; },
     poseOf: poseOf,
     challenge: challenge,

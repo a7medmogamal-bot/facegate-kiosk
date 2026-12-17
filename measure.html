@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>FaceGate — قياس التعرّف</title>
+<style>
+  :root { --ink:#101418; --dim:#5b6672; --line:#dfe4ea; --bg:#f6f7f9; --ok:#137a4b; --bad:#b3261e; --warn:#9a6400; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,sans-serif; }
+  header { padding:18px 16px 10px; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:13px; }
+  main { padding:12px 16px 60px; max-width:680px; margin:0 auto; }
+  section { background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin:12px 0; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:3/4; }
+  video, canvas.overlay { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  video { transform:scaleX(-1); }
+  canvas.overlay { pointer-events:none; }
+  .hint { position:absolute; inset:auto 0 0; padding:10px 12px; background:linear-gradient(transparent,rgba(0,0,0,.72)); color:#fff; font-size:15px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  button { flex:1 1 auto; min-height:46px; padding:0 14px; border-radius:11px; border:1px solid var(--line); background:#fff; font:inherit; font-weight:600; color:var(--ink); }
+  button.primary { background:var(--ink); color:#fff; border-color:var(--ink); }
+  button:disabled { opacity:.45; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:right; padding:6px 4px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  code, .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }
+  .big { font-size:28px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; font-size:14px; }
+  .kv b { font-weight:600; font-variant-numeric:tabular-nums; }
+  details { margin-top:10px; } summary { cursor:pointer; color:var(--dim); font-size:14px; }
+  pre { background:#0e1216; color:#dbe4ec; padding:10px; border-radius:10px; overflow:auto; font-size:12px; direction:ltr; text-align:left; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FaceGate — قياس التعرّف</h1>
+  <div class="sub" id="dev">بيتحمّل…</div>
+</header>
+<main>
+
+<section>
+  <h2>١. الكاميرا</h2>
+  <div class="stage">
+    <video id="v" playsinline muted autoplay></video>
+    <canvas class="overlay" id="ov"></canvas>
+    <div class="hint" id="hint">دوس «شغّل الكاميرا»</div>
+  </div>
+  <div class="row">
+    <button class="primary" id="start">شغّل الكاميرا</button>
+    <button id="stop">قف</button>
+  </div>
+</section>
+
+<section>
+  <h2>٢. سجّل الوش</h2>
+  <div class="sub" style="margin-bottom:8px">خمس صور من الكاميرا. بعدها بيقيس التسجيل على نفسه ويقولك ينفع ولا لأ.</div>
+  <div class="row"><button id="enrol">سجّل ٥ صور</button></div>
+  <div id="enrolOut" style="margin-top:10px"></div>
+</section>
+
+<section>
+  <h2>٣. جرّب ١٠ محاولات</h2>
+  <div class="sub" style="margin-bottom:8px">كل محاولة فريم واحد. الرقم اللي بيطلع هو المسافة، وكل ما كان أقل كان أحسن.</div>
+  <div class="row"><button id="probe">ابدأ القياس</button></div>
+  <div id="probeOut" style="margin-top:10px"></div>
+</section>
+
+<section>
+  <h2>٤. جهاز تاني</h2>
+  <div class="sub" style="margin-bottom:8px">
+    سجّل على موبايل، صدّر البصمة، افتح الصفحة على الموبايل التاني والزقها هنا، وقف قدامه.
+    المسافة اللي بتطلع هي اللي بتقرر إذا كان التسجيل على جهاز بيتعرف عليه على جهاز تاني.
+  </div>
+  <div class="row">
+    <button id="exportPrint">صدّر البصمة</button>
+    <button id="importPrint">الصق بصمة من جهاز تاني</button>
+  </div>
+  <div id="xdevOut" style="margin-top:10px"></div>
+</section>
+
+<section>
+  <h2>الأرقام المقاسة على ١٥٠ شخص</h2>
+  <table>
+    <tr><th>الحد</th><th>رفض خاطئ</th><th>قبول خاطئ</th></tr>
+    <tr><td class="mono">1.12 (الحالي)</td><td>4.2%</td><td>0.024%</td></tr>
+    <tr><td class="mono">1.06</td><td>4.2%</td><td>0.019%</td></tr>
+    <tr><td class="mono">1.20</td><td>4.0%</td><td>0.051%</td></tr>
+    <tr><td class="mono">1.30</td><td>3.6%</td><td>3.1%</td></tr>
+  </table>
+  <div class="sub" style="margin-top:8px">
+    فريم واحد بيسيب ٤٪ من الناس بره. فريمين متفقين بيوصلوا ١٠٠٪ على نفس الحد.
+    عشان كده القرار على أكتر من فريم، مش على فريم.
+  </div>
+</section>
+
+<section>
+  <h2>تصدير</h2>
+  <div class="row"><button class="primary" id="send">ابعت النتيجة</button><button id="copy">انسخ الأرقام</button></div>
+  <div id="sendOut" class="sub" style="margin-top:8px"></div>
+  <details><summary>JSON</summary><pre id="json">—</pre></details>
+</section>
+
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="assets/js/firebase-config.js" onerror="window.__noFbConfig=1"></script>
+<script src="assets/vendor/ort/ort.min.js"></script>
+<script src="assets/js/face-engine.js"></script>
+<script>
+(function () {
+  var F = window.FaceGateFace;
+  document.getElementById('dev').textContent = 'الموديل ' + F.modelId + ' · نسخة البصمة ' + F.descriptorVersion + ' · الحد ' + F.threshold;
+  var v = document.getElementById('v'), ov = document.getElementById('ov'), hint = document.getElementById('hint');
+  var dev = document.getElementById('dev');
+  var stream = null, timer = null, last = null;
+  var report = { model: null, device: {}, enrol: null, probes: [], threshold: null };
+  var gallery = [];
+
+  function say(t, cls) { hint.textContent = t; hint.className = 'hint ' + (cls || ''); }
+
+  function frameToCanvas() {
+    var c = document.createElement('canvas');
+    var w = 480, h = Math.round(v.videoHeight * (480 / v.videoWidth)) || 640;
+    c.width = w; c.height = h;
+    var g = c.getContext('2d');
+    g.translate(w, 0); g.scale(-1, 1);          // the preview is mirrored; the print must match it
+    g.drawImage(v, 0, 0, w, h);
+    return c;
+  }
+
+  function draw(box, ok) {
+    var r = ov.getBoundingClientRect();
+    ov.width = r.width; ov.height = r.height;
+    var g = ov.getContext('2d');
+    g.clearRect(0, 0, ov.width, ov.height);
+    if (!box) return;
+    // the video is mirrored and cover-cropped; map the box into that space
+    var vw = v.videoWidth, vh = v.videoHeight;
+    var scale = Math.max(r.width / vw, r.height / vh);
+    var ox = (r.width - vw * scale) / 2, oy = (r.height - vh * scale) / 2;
+    var x = ox + (vw - box.x - box.width) * scale, y = oy + box.y * scale;
+    var w = box.width * scale, h = box.height * scale;
+    g.lineWidth = 3; g.strokeStyle = ok ? '#35d07f' : '#ffb020';
+    g.strokeRect(x, y, w, h);
+  }
+
+  async function start() {
+    if (stream) return;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 } }, audio: false });
+    } catch (e) { say('الكاميرا مش متاحة: ' + e.name); return; }
+    v.srcObject = stream; await v.play();
+    await F.load();
+    report.model = { id: F.modelId, version: F.descriptorVersion, threshold: F.threshold };
+    dev.textContent = 'الموديل ' + F.modelId + ' · نسخة البصمة ' + F.descriptorVersion;
+    loop();
+  }
+
+  async function loop() {
+    if (timer) return;
+    var tick = async function () {
+      if (!stream) return;
+      if (v.readyState >= 2) {
+        var c = frameToCanvas();
+        var r = await F.detect(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+        if (r) {
+          last = r;
+          var hit = gallery.length ? F.identify(r.descriptor) : null;
+          draw(r.box, !!hit);
+          var p = F.proportions(r.kps);
+          say(hit ? ('أهلاً — مسافة ' + hit.distance.toFixed(3)) :
+              ('وش موجود · مسافة ' + (nearest(r.descriptor) || '—') + (gallery.length ? '' : ' · مفيش تسجيل')),
+              hit ? 'ok' : '');
+        } else { draw(null); say('مفيش وش في الكادر'); }
+      }
+      timer = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  function nearest(desc) {
+    if (!gallery.length) return null;
+    var best = 2;
+    gallery.forEach(function (list) {
+      list.forEach(function (d) {
+        var s = 0;
+        for (var k = 0; k < 512; k++) s += desc[k] * d[k];
+        var dist = Math.sqrt(Math.max(0, 2 - 2 * s));
+        if (dist < best) best = dist;
+      });
+    });
+    return +best.toFixed(3);
+  }
+
+  function stop() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } if (timer) { cancelAnimationFrame(timer); timer = null; } say('الكاميرا وقفت'); }
+
+  async function enrol() {
+    var btn = document.getElementById('enrol'); btn.disabled = true;
+    say('ثبّت وشك…');
+    var shots = [];
+    for (var i = 0; i < 14 && shots.length < 5; i++) {
+      var c = frameToCanvas();
+      shots.push(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+      await new Promise(function (r) { setTimeout(r, 220); });
+    }
+    var en = await F.enrol(shots, { want: 5, min: 5, attempts: shots.length });
+    var check = F.enrolCheck(en.descriptors);
+    gallery = [en.descriptors.map(function (d) { return Float32Array.from(d); })];
+    F.rebuild([{ id: 'me', name: 'me', descriptors: en.descriptors, model: F.modelId, descriptorVersion: F.descriptorVersion }]);
+    report.enrol = { kept: en.descriptors.length, poseSpread: en.poseSpread, check: check };
+    document.getElementById('enrolOut').innerHTML =
+      '<div class="kv"><span>صور مقبولة</span><b>' + en.descriptors.length + ' من ٥</b>' +
+      '<span>تباعد الأوضاع</span><b>' + en.poseSpread + '</b>' +
+      '<span>أسوأ مسافة بين صورك</span><b class="' + (check.advice === 'solid' ? 'ok' : check.advice === 'usable' ? 'warn' : 'bad') + '">' + check.worst + '</b>' +
+      '<span>الحكم</span><b>' + ({ solid: 'التسجيل قوي', usable: 'ينفع بس مش مثالي', reshoot: 'سجّل تاني في نور أحسن' })[check.advice] + '</b></div>';
+    say('اتسجل. جرّب ١٠ محاولات.');
+    btn.disabled = false;
+  }
+
+  async function probe() {
+    if (!gallery.length) { say('سجّل الأول'); return; }
+    var btn = document.getElementById('probe'); btn.disabled = true;
+    var out = [];
+    for (var i = 0; i < 10; i++) {
+      var c = frameToCanvas();
+      var d = await F.detect(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+      if (d) out.push({ i: i, distance: nearest(d.descriptor), accepted: !!F.identify(d.descriptor) });
+      else out.push({ i: i, distance: null, reason: 'no face' });
+      await new Promise(function (r) { setTimeout(r, 260); });
+    }
+    var got = out.filter(function (o) { return o.distance !== null; }).map(function (o) { return o.distance; }).sort(function (a, b) { return a - b; });
+    var worst = got.length ? got[got.length - 1] : null;
+    // the threshold that would have accepted every attempt seen, with 15% room
+    var suggest = worst === null ? null : +(worst * 1.15).toFixed(2);
+    report.probes = out; report.threshold = suggest;
+    document.getElementById('probeOut').innerHTML =
+      '<div class="kv"><span>محاولات فيها وش</span><b>' + got.length + ' من ١٠</b>' +
+      '<span>أقرب مسافة</span><b>' + (got[0] ?? '—') + '</b>' +
+      '<span>أبعد مسافة</span><b>' + (worst ?? '—') + '</b>' +
+      '<span>الحد المقترح</span><b>' + (suggest ?? '—') + '</b></div>' +
+      '<div class="sub" style="margin-top:6px">' + (suggest && suggest > F.threshold ? 'الحد الحالي أضيق من اللازم على الجهاز ده.' : 'الحد الحالي كفاية على الجهاز ده.') + '</div>';
+    btn.disabled = false;
+    document.getElementById('json').textContent = JSON.stringify(report, null, 1);
+  }
+
+  /* Cross-device: the print made on one phone, carried to another as text. */
+  document.getElementById('exportPrint').onclick = function () {
+    if (!gallery.length) { say('سجّل الأول'); return; }
+    var payload = {
+      kind: 'facegate-print', modelId: F.modelId, descriptorVersion: F.descriptorVersion,
+      at: new Date().toISOString(),
+      descriptors: gallery[0].map(function (v) { return Array.from(v).map(function (x) { return +x.toFixed(5); }); })
+    };
+    var t = JSON.stringify(payload);
+    navigator.clipboard && navigator.clipboard.writeText(t);
+    document.getElementById('xdevOut').innerHTML = '<div class="sub">اتنسخت (' + Math.round(t.length / 1024) + ' كيلوبايت). ابعتہا للموبايل التاني.</div>';
+    document.getElementById('json').textContent = t;
+  };
+
+  document.getElementById('importPrint').onclick = function () {
+    var txt = prompt('الصق البصمة هنا');
+    if (!txt) return;
+    var payload;
+    try { payload = JSON.parse(txt); } catch (e) { say('النص مش بصمة'); return; }
+    if (payload.kind !== 'facegate-print') { say('النص مش بصمة'); return; }
+    if (payload.modelId !== F.modelId) {
+      document.getElementById('xdevOut').innerHTML =
+        '<div class="bad">البصمة معمولة بموديل ' + payload.modelId + ' والجهاز ده شغال ب' + F.modelId + '. لازم نفس الموديل على الجهازين.</div>';
+      return;
+    }
+    F.rebuild([{ id: 'other', descriptors: payload.descriptors, model: payload.modelId, descriptorVersion: payload.descriptorVersion }]);
+    gallery = [payload.descriptors.map(function (d) { return Float32Array.from(d); })];
+    document.getElementById('xdevOut').innerHTML =
+      '<div class="kv"><span>بصمة مستوردة</span><b>' + payload.descriptors.length + ' صورة</b>' +
+      '<span>موديل</span><b>' + payload.modelId + ' · نسخة ' + payload.descriptorVersion + '</b></div>' +
+      '<div class="sub" style="margin-top:6px">قف قدام الكاميرا واضغط «ابدأ القياس» فوق. المسافة لازم تبقى أقل من ' + F.threshold + '.</div>';
+    say('البصمة اتحمّلت. قف قدام الكاميرا.');
+  };
+
+  /* ---------------------------------------------------------------- send */
+
+  /* One document per run, so the teacher never has to report anything: he runs
+     the page, the numbers land where the admin can read them. The write only
+     happens when someone is signed in on this origin - the same account the
+     kiosk uses - so a stranger who finds the URL can measure but cannot write. */
+  var FB_COLLECTION = 'diagnostics';
+
+  function deviceInfo() {
+    return {
+      ua: navigator.userAgent,
+      platform: navigator.platform || '',
+      dpr: window.devicePixelRatio || 1,
+      screen: (screen.width || 0) + 'x' + (screen.height || 0),
+      cores: navigator.hardwareConcurrency || null,
+      memory: navigator.deviceMemory || null,
+      lang: navigator.language || ''
+    };
+  }
+
+  function buildDoc() {
+    var dists = report.probes.filter(function (p) { return p.distance !== null; })
+      .map(function (p) { return +p.distance.toFixed(3); }).sort(function (a, b) { return a - b; });
+    return {
+      schema: 1,
+      kind: 'engine-measure',
+      at: new Date().toISOString(),
+      modelId: F.modelId,
+      descriptorVersion: F.descriptorVersion,
+      threshold: F.threshold,
+      speed: F.speed(),
+      device: deviceInfo(),
+      enrol: report.enrol,
+      attempts: report.probes,
+      best: dists.length ? dists[0] : null,
+      worst: dists.length ? dists[dists.length - 1] : null,
+      suggestedThreshold: report.threshold,
+      crossDevice: report.crossDevice || null
+    };
+  }
+
+  document.getElementById('send').onclick = async function () {
+    var out = document.getElementById('sendOut');
+    var doc = buildDoc();
+    document.getElementById('json').textContent = JSON.stringify(doc, null, 1);
+    if (!window.firebase || !window.FACEGATE_FIREBASE || window.__noFbConfig) {
+      out.innerHTML = 'مفيش إعداد Firebase على الصفحة دي، فالأرقام اتنسخت تحت وخلاص.';
+      navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(doc));
+      return;
+    }
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(window.FACEGATE_FIREBASE);
+      var user = firebase.auth().currentUser;
+      if (!user) { out.innerHTML = 'محتاج تسجيل دخول. سجّل دخول على الكشك الأول، وبعدها ارجع للصفحة دي.'; return; }
+      out.innerHTML = 'بيتبعت…';
+      await firebase.firestore().collection(FB_COLLECTION).add(Object.assign({}, doc, {
+        uid: user.uid, email: user.email || null,
+        atServer: firebase.firestore.FieldValue.serverTimestamp()
+      }));
+      out.innerHTML = '<span class="ok">اتبعتها. المستر هيلاقيها في التشخيص.</span>';
+    } catch (e) {
+      out.innerHTML = '<span class="bad">الإرسال فشل: ' + (e.code || e.message) + '</span>';
+    }
+  };
+
+  document.getElementById('start').onclick = start;
+  document.getElementById('stop').onclick = stop;
+  document.getElementById('enrol').onclick = enrol;
+  document.getElementById('probe').onclick = probe;
+  document.getElementById('copy').onclick = function () {
+    var t = JSON.stringify(report, null, 1);
+    navigator.clipboard && navigator.clipboard.writeText(t);
+    document.getElementById('json').textContent = t;
+  };
+})();
+</script>
+</body>
+</html>

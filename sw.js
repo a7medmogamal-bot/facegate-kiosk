@@ -5,7 +5,7 @@
 
    Only registered on https, so local development never runs a stale copy. */
 
-const CACHE = 'facegate-kiosk-v11';
+const CACHE = 'facegate-kiosk-v12';
 
 /* What the door needs when the wifi does not work: the pages, the code that
    runs them, the face engine, its two models and the runtime. Each file is
@@ -35,6 +35,7 @@ const SHELL = [
   './assets/icons/maskable-512.png',
   './assets/icons/apple-touch-icon.png',
   './manifest.webmanifest',
+  './measure.html',
   './assets/css/kiosk.css',
   './assets/js/face-engine.js',
   './assets/js/kiosk.js',
@@ -42,7 +43,8 @@ const SHELL = [
   './assets/vendor/ort/ort-wasm-simd-threaded.mjs',
   './assets/vendor/ort/ort-wasm-simd-threaded.wasm',
   './assets/models/det_500m.onnx',
-  './assets/models/w600k_mbf_q8.onnx'
+  './assets/models/w600k_mbf_q8.onnx',
+  './assets/js/firebase-config.js'
 ];
 
 self.addEventListener('install', (e) => {

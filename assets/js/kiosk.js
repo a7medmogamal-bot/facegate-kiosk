@@ -476,24 +476,28 @@
       var hit0 = face.identify(d);
       if (hit0) { matchStreak++; if (matchStreak >= NEED_MATCH) recognise(hit0.studentId); }
       else { unknownStreak++; if (unknownStreak >= NEED_UNKNOWN) markUnknown(d, box); }
-      return;
+      return Promise.resolve();
     }
 
     seenFrames++;
-    var v = faceSession.push(d);
-    if (v.studentId) {
-      faceSession = face.session();
-      seenFrames = 0;
-      // the decision is the engine's, and it is final: the student stands, is
-      // recognised and walks in. Nothing is asked of him at the door.
-      recognise(v.studentId, 'face');
-      return;
-    }
-    if (state !== 'seen' && seenFrames >= 2) { state = 'seen'; paintSeen(); }
-    /* A stranger is a face that has had two full windows of chances and still
-       has nobody agreeing. Five frames was one window, and it condemned a
-       student whose first frames were soft because he was still walking up. */
-    if (seenFrames >= SEEN_LIMIT) { resetSession(); markUnknown(d, box); }
+    /* The vote is asynchronous in this engine: push() hands back a promise.
+       It takes the descriptor this frame already paid for, so a frame is
+       embedded once, not twice. */
+    return faceSession.push(d).then(function (v) {
+      if (v.studentId) {
+        faceSession = face.session();
+        seenFrames = 0;
+        // the decision is the engine's, and it is final: the student stands, is
+        // recognised and walks in. Nothing is asked of him at the door.
+        recognise(v.studentId, 'face');
+        return;
+      }
+      if (state !== 'seen' && seenFrames >= 2) { state = 'seen'; paintSeen(); }
+      /* A stranger is a face that has had two full windows of chances and still
+         has nobody agreeing. Five frames was one window, and it condemned a
+         student whose first frames were soft because he was still walking up. */
+      if (seenFrames >= SEEN_LIMIT) { resetSession(); markUnknown(d, box); }
+    });
   }
 
   /* The photo the teacher decides on has to be a usable one. One frame is
@@ -692,7 +696,12 @@
       if (!locked && tooClose(vbox)) { paintStepBack(); return; }
       markFace();
       if (locked || !det.descriptor) return;
-      onDescriptor(det.descriptor, det.box);
+      /* The vote is a promise, so the loop stays busy until it has looked at
+         this frame: two frames scored at once would put the window out of
+         order and could greet on a frame that came before the last miss. */
+      busy = true;
+      return onDescriptor(det.descriptor, det.box).then(function () { busy = false; },
+        function () { busy = false; });
     }).catch(function (e) {
       busy = false;
       console.warn('FaceGate step:', e);
@@ -806,15 +815,23 @@
         return { ok: false, error: 'مقدرناش ناخد 5 صور واضحة' + (why ? ': ' + why : '') +
           '. نوّر المكان وخلّي وشك في نص الكادر وجرّب تاني.' };
       }
+      /* Does the print we just took match itself? A set that is already a long
+         way from its own siblings will not survive a door, a beard or a second
+         phone, and this is the only moment the person is standing there to be
+         shot again. */
+      var check = (typeof face.enrolCheck === 'function') ? face.enrolCheck(r.descriptors) : null;
       var student = store.addStudent({
         name: name.trim(),
         group: (group || '').trim(),
         descriptor: r.descriptors[0],
         descriptors: r.descriptors,
-        consent: { by: consentBy.trim(), relation: null, at: Date.now() }
+        consent: { by: consentBy.trim(), relation: null, at: Date.now() },
+        enrolWorst: check ? check.worst : null,
+        enrolAdvice: check ? check.advice : null
       });
       face.rebuild(store.listStudents());
-      return { ok: true, student: student, shots: r.descriptors.length };
+      return { ok: true, student: student, shots: r.descriptors.length, check: check,
+        diverse: r.diverse === undefined ? null : r.diverse };
     });
   }
 
@@ -1028,7 +1045,18 @@
     enrollFace(name, group, consent).then(function (r) {
       btn.disabled = false;
       if (!r.ok) { msg.textContent = r.error; return; }
-      msg.textContent = 'تم تسجيل ' + r.student.name + '. قف قدام الكاميرا وهيتعرّف عليه.';
+      /* What to say, in the order that matters: the frames disagree with each
+         other, then the frames are one pose, then they are merely not great,
+         then they are good. The engine now tops up a still student's set
+         instead of refusing it, so "one pose" is the honest warning here. */
+      var advice = r.check && r.check.advice;
+      msg.textContent = advice === 'reshoot'
+        ? 'اتسجل ' + r.student.name + '، بس اللقطات نفسها مش متشابهة كفاية. سجّله تاني في نور أحسن.'
+        : r.diverse === false
+          ? 'اتسجل ' + r.student.name + '، بس كل اللقطات زاوية واحدة. سجّله تاني وهو بيلف وشه شوية يبقى أقوى.'
+          : advice === 'usable'
+            ? 'اتسجل ' + r.student.name + '. لو الكاميرا ما عرفتكش، سجّله تاني في نور أحسن.'
+            : 'تم تسجيل ' + r.student.name + '. قف قدام الكاميرا وهيتعرّف عليه.';
       $('#enrollName').value = '';
       $('#enrollGroup').value = '';
       $('#enrollConsent').value = '';
