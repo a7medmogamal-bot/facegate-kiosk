@@ -55,6 +55,37 @@
      recognising from the local copy, so a phone with no signal still works. */
   var sync = null;
   var fbCfg = (window.FaceGateConfig && window.FaceGateConfig.firebase) || {};
+  /* How often the roster is pulled again while the kiosk stands there. The
+     roster is not this device's: a student deleted on the dashboard has to stop
+     being recognised here, and one enrolled there has to start being
+     recognised, without anyone reloading a screen that lives in a corridor. */
+  var ROSTER_MS = 30000;
+  var rosterKey = '';
+  function rosterIds() {
+    return store.listStudents().map(function (s) { return s.id; }).sort().join(',');
+  }
+  /* Adopt whatever the pull changed: rebuild the matcher from the roster that
+     now exists, and throw away a window voting on a student who has gone. */
+  function onRoster() {
+    var key = rosterIds();
+    if (key === rosterKey) return;
+    rosterKey = key;
+    if (modelsReady) face.rebuild(store.listStudents());
+    resetSession();
+    refreshSheet();
+    /* A card naming a student who has just been deleted is a screen telling
+       the room something that is no longer true, so it comes down now rather
+       than at the end of its four seconds. */
+    if (state === 'matched' && lastMatchedId && !store.studentById(lastMatchedId)) {
+      lockUntil = 0;
+      lastMatchedId = null;
+      toIdle();
+    }
+  }
+  function refreshRoster() {
+    if (!sync || typeof sync.refresh !== 'function') return Promise.resolve(null);
+    return sync.refresh(onRoster).catch(function () { return null; });
+  }
   if (window.FaceGateSync && (fbCfg.projectId || window.FaceGateConfig.emulator)) {
     sync = window.FaceGateSync.attach(store, {
       uid: (session && session.uid) || '',
@@ -63,8 +94,10 @@
       idToken: (session && session.fbToken) || '',
       endpoint: (window.FaceGateConfig.emulator && window.FaceGateConfig.emulator.firestore) || ''
     });
-    sync.start(function () {
-      if (modelsReady) face.rebuild(store.listStudents());
+    sync.start(onRoster);
+    setInterval(refreshRoster, ROSTER_MS);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) refreshRoster();
     });
     /* The token belongs to the Firebase SDK and it expires within the hour. A
        kiosk stands in a centre all evening, so it refreshes on its own the way
@@ -94,6 +127,7 @@
   var matchStreak = 0;
   var unknownStreak = 0;
   var lastGreet = {};
+  var lastMatchedId = null;   // whose card is on screen, for a roster change
   var camOn = false;
   var paused = false;
   var busy = false;
@@ -370,6 +404,7 @@
 
     var res = store.markAttendance(studentId, { via: via || 'face' });
     lastGreet[studentId] = now;
+    lastMatchedId = studentId;
     state = 'matched';
     lockUntil = now + LOCK_MS;
     paintMatched(student, res.already);
@@ -1109,6 +1144,9 @@
     /* the self-check's four bands, exposed so they can be tested without a
        camera: same function the sheet paints from, so a test cannot drift */
     checkBand: checkBand,
+    /* pull the roster now, the way the timer does */
+    refreshRoster: refreshRoster,
+    roster: function () { return { students: store.listStudents().length, key: rosterKey, ms: ROSTER_MS }; },
     config: function (o) {
       if (!o) return { needMatch: NEED_MATCH, needUnknown: NEED_UNKNOWN };
       if (o.needMatch) NEED_MATCH = o.needMatch;

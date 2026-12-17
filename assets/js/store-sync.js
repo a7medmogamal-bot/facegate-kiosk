@@ -290,17 +290,27 @@
       return Number(row && (row.updatedAt || row.at || row.createdAt || 0)) || 0;
     }
 
-    /* A pull must never drop a row this device has and the cloud has not seen:
+    /* A pull must never drop a row this device made and the cloud has not seen:
        that row is a lesson the teacher already took. Rows only here are kept and
-       go up with the push that follows; a row in both keeps the newer copy. */
-    function mergeCollection(coll, localRows, remoteRows) {
+       go up with the push that follows; a row in both keeps the newer copy.
+
+       The exception is a row the server HAD and no longer has. That row was
+       deleted on another device, and keeping it here does two wrong things: it
+       pushes the deleted row straight back up, and on the kiosk it leaves a
+       deleted student in the roster to be recognised at the door. wasOnServer
+       is what the server held at the last pull or push, which is exactly the
+       difference between "this device made it" and "somebody deleted it". */
+    function mergeCollection(coll, localRows, remoteRows, wasOnServer) {
       var out = remoteRows.slice();
       var pos = {};
       remoteRows.forEach(function (row, i) { pos[rowId(coll, row, i)] = i; });
-      var stats = { localOnly: 0, keptLocal: 0, tookRemote: 0 };
+      var stats = { localOnly: 0, keptLocal: 0, tookRemote: 0, dropped: 0 };
       localRows.forEach(function (row, i) {
         var id = rowId(coll, row, i);
-        if (pos[id] === undefined) { out.push(row); stats.localOnly++; return; }
+        if (pos[id] === undefined) {
+          if (wasOnServer && wasOnServer[id]) { stats.dropped++; return; }
+          out.push(row); stats.localOnly++; return;
+        }
         if (rowTime(row) > rowTime(out[pos[id]])) { out[pos[id]] = row; stats.keptLocal++; }
         else stats.tookRemote++;
       });
@@ -311,23 +321,39 @@
        the cloud lacks. The device's rows are never thrown away to make room for
        the cloud's. */
     function start(onHydrate) {
+      return reconcile(onHydrate);
+    }
+
+    /* One reconcile: pull, take what the cloud has, keep what only this device
+       made, drop what the cloud deleted, push what the cloud lacks. Called on
+       load, and again on a timer and whenever the page comes back to the
+       front, because a kiosk stands there for hours and the roster it holds
+       must be the roster that exists. */
+    function reconcile(onHydrate) {
       return pull().then(function (remote) {
         var remoteCount = 0;
         COLLECTIONS.forEach(function (coll) { remoteCount += (remote[coll] || []).length; });
+        var knew = Object.keys(pushed).some(function (c) { return Object.keys(pushed[c] || {}).length; });
 
-        /* nothing in the cloud yet: this device is the truth and it goes up */
-        if (!remoteCount) {
-          return push().then(function () { return 'pushed'; });
+        /* nothing in the cloud yet: this device is the truth and it goes up.
+           Not when it already knew the cloud, though: an empty cloud then means
+           everything was deleted elsewhere, and pushing would undo the delete. */
+        if (!remoteCount && !knew) {
+          return push().then(function () {
+            if (typeof onHydrate === 'function') onHydrate(store.db);
+            return 'pushed';
+          });
         }
 
         var merged = {};
-        var total = { localOnly: 0, keptLocal: 0, tookRemote: 0 };
+        var total = { localOnly: 0, keptLocal: 0, tookRemote: 0, dropped: 0 };
         COLLECTIONS.forEach(function (coll) {
-          var r = mergeCollection(coll, store.db[coll] || [], remote[coll] || []);
+          var r = mergeCollection(coll, store.db[coll] || [], remote[coll] || [], pushed[coll] || {});
           merged[coll] = r.rows;
           total.localOnly += r.stats.localOnly;
           total.keptLocal += r.stats.keptLocal;
           total.tookRemote += r.stats.tookRemote;
+          total.dropped += r.stats.dropped;
         });
         COLLECTIONS.forEach(function (coll) { store.db[coll] = merged[coll]; });
         /* written down on the device too, so the next boot with no network opens
@@ -375,6 +401,9 @@
     return {
       state: state,
       start: start,
+      /* pull again and adopt whatever changed elsewhere: a student enrolled on
+         the dashboard, or one deleted there */
+      refresh: reconcile,
       push: push,
       pull: pull,
       /* the SDK refreshes the token on its own schedule; the mirror is told

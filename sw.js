@@ -5,7 +5,7 @@
 
    Only registered on https, so local development never runs a stale copy. */
 
-const CACHE = 'facegate-kiosk-v10';
+const CACHE = 'facegate-kiosk-v11';
 
 /* What the door needs when the wifi does not work: the pages, the code that
    runs them, the face engine, its two models and the runtime. Each file is
