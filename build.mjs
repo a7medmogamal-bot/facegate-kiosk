@@ -36,25 +36,40 @@ const app = (process.argv[2] || '').trim().toLowerCase();
 
 const imgbb = (process.env.IMGBB_KEY || '').trim();
 
-const envJs =
-  '/* Written by build.mjs at build time. Do not edit by hand: the next build\n' +
-  '   overwrites this file. The committed copy is empty. */\n' +
-  'window.FaceGateEnv = ' +
-  JSON.stringify({ imgbbKey: imgbb, app: app || 'both' }) + ';\n';
+function envSource(forApp) {
+  return '/* Written by build.mjs at build time. Do not edit by hand: the next build\n' +
+    '   overwrites this file. The committed copy is empty. */\n' +
+    'window.FaceGateEnv = ' +
+    JSON.stringify({ imgbbKey: imgbb, app: forApp }) + ';\n';
+}
+
+const envJs = envSource(app || 'both');
 
 const report = 'env.js written · imgbbKey ' + (imgbb ? 'set' : 'empty');
 
 /* A repo that is already the built app (the two public repos are exactly that)
-   still carries this file and the documented build command. There is no source
-   tree to copy from there: the app's own files are the root. So the build does
-   the only thing left for it to do, which is write env.js for the app it finds,
-   and it never tries to copy a tree onto itself. */
+   still carries this file and the documented build command, which on Vercel is
+   `node build.mjs` with no argument at all. There is no source tree to copy
+   from there: the app's own files are the root. So the build reads which app
+   the tree is, writes env.js for that app, leaves every other file alone, and
+   says what it decided. A bare run and an explicit argument both land here, so
+   neither deploy can fail because a word was missing from a build command. */
 const builtKiosk = existsSync(join(root, 'assets/js/kiosk.js')) && !existsSync(join(root, 'assets/js/admin.js'));
 const builtAdmin = existsSync(join(root, 'assets/js/admin.js')) && !existsSync(join(root, 'assets/js/kiosk.js'));
-if (app && ((app === 'kiosk' && builtKiosk) || (app === 'admin' && builtAdmin))) {
-  writeFileSync(join(root, 'assets/js/env.js'), envJs);
-  console.log('this tree is already the built ' + app + ' · ' + report);
+const detected = builtKiosk ? 'kiosk' : builtAdmin ? 'admin' : '';
+
+if (detected && (!app || app === detected)) {
+  writeFileSync(join(root, 'assets/js/env.js'), envSource(detected));
+  console.log('this tree is the built ' + detected + ' app' +
+    (app ? '' : ' (worked out from the tree: no argument was given)') +
+    ' · nothing else touched · ' + report);
   process.exit(0);
+}
+
+if (detected && app && app !== detected) {
+  console.error('build.mjs: this tree is the built ' + detected + ' app, but "' + app +
+    '" was asked for. Use no argument, or "' + detected + '".');
+  process.exit(1);
 }
 
 /* ---------------- the one-site build: unchanged behaviour ---------------- */
