@@ -196,16 +196,34 @@
 
   // The card is read by the next student in the queue, so it carries the
   // name, the fact of the record and the time, and nothing else.
-  function paintMatched(student, already, groupName, late) {
+  /* The card says what the record says. The line is built by the caller,
+     because the same card now has to answer three different truths: you were
+     just marked, you were already marked, or the lesson is closed and this is
+     what you are counted as. */
+  function stateWord(st) {
+    return st === 'excused' ? 'بعذر' : st === 'late' ? 'متأخر' : 'حاضر';
+  }
+
+  function paintMatched(student, line) {
     paint('matched',
       '<div class="who">' +
         '<span class="badge ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" ' +
         'stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">' +
         '<path d="M20 6L9 17l-5-5"></path></svg></span>' +
         '<div class="who-t"><b>' + esc(student.name) + '</b>' +
-        '<span>' + (already ? 'مسجل قبل كده · '
-            : late ? 'تم تسجيل حضورك متأخر · ' : 'تم تسجيل حضورك · ') + fmtTime(new Date()) +
-          (groupName ? ' · ' + esc(groupName) : '') + '</span></div>' +
+        '<span>' + esc(line) + '</span></div>' +
+      '</div>');
+  }
+
+  /* The teacher closed this lesson and there is no mark for him: the card says
+     so in his own words, and points at the only person who can fix it. */
+  function paintClosedAbsent(student, gate) {
+    paint('closed',
+      '<div class="who">' +
+        '<span class="badge unk" aria-hidden="true">!</span>' +
+        '<div class="who-t"><b>' + esc(student.name) + '</b>' +
+        '<span>المستر قفل حصة ' + esc(gate.group ? gate.group.name : '') +
+        ' · متسجل غايب · كلم المستر</span></div>' +
       '</div>');
   }
 
@@ -308,12 +326,13 @@
      box that cannot be wrong beats a box that tracks and sometimes lies. */
   function markFace() {
     reticle.dataset.face = '1';
-    reticle.dataset.tone = (state === 'unknown' || state === 'notyet') ? 'unknown'
+    reticle.dataset.tone = (state === 'unknown' || state === 'notyet' || state === 'closed') ? 'unknown'
       : state === 'matched' ? 'matched' : 'seen';
     tag.dataset.on = '1';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
       : state === 'notyet' ? 'مفيش حضور'
+      : state === 'closed' ? 'الحصة اتقفلت'
       : 'بنتعرّف…';
   }
 
@@ -431,9 +450,21 @@
     var res = store.markAttendance(studentId, { via: via || 'face' });
     if (res && res.skipped) {
       lastMatchedId = studentId;
-      state = 'notyet';
       cardUntil = now + CARD_MS;
-      paintNotYet(student, res);
+      if (res.reason === 'closed') {
+        var have = store.attendanceOn(studentId);
+        state = 'matched';
+        if (have) {
+          paintMatched(student, 'مسجل قبل كده · ' + stateWord(have.state) +
+            (have.at ? ' · ' + fmtTime(new Date(have.at)) : ''));
+        } else {
+          state = 'closed';
+          paintClosedAbsent(student, res);
+        }
+      } else {
+        state = 'notyet';
+        paintNotYet(student, res);
+      }
       syncReticle();
       if (navigator.vibrate) { try { navigator.vibrate(18); } catch (e) {} }
       return;
@@ -442,8 +473,10 @@
     lastMatchedId = studentId;
     state = 'matched';
     cardUntil = now + CARD_MS;
-    paintMatched(student, res.already, student.group || null,
-      !!(res.record && res.record.state === 'late'));
+    paintMatched(student,
+      (res.already ? 'مسجل قبل كده · ' + stateWord(res.record && res.record.state) + ' · '
+        : 'تم تسجيل حضورك · ') + fmtTime(new Date()) +
+      (student.group ? ' · ' + student.group : ''));
     syncReticle();
     chime();
     if (navigator.vibrate) { try { navigator.vibrate(28); } catch (e) {} }
@@ -452,11 +485,12 @@
   // Called after the state changes so the reticle and its label agree with the card.
   function syncReticle() {
     if (reticle.dataset.face !== '1') return;
-    reticle.dataset.tone = (state === 'unknown' || state === 'notyet') ? 'unknown'
+    reticle.dataset.tone = (state === 'unknown' || state === 'notyet' || state === 'closed') ? 'unknown'
       : state === 'matched' ? 'matched' : 'seen';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
       : state === 'notyet' ? 'مفيش حضور'
+      : state === 'closed' ? 'الحصة اتقفلت'
       : 'بنتعرّف…';
   }
 
@@ -1328,11 +1362,15 @@
     paused = true;
     if (name === 'matched') {
       state = 'matched';
-      paintMatched({ name: 'أحمد محمود' }, false, 'رياضيات · ١ ثانوي');
+      paintMatched({ name: 'أحمد محمود' }, 'تم تسجيل حضورك · ' + fmtTime(new Date()) + ' · رياضيات · ١ ثانوي');
       frameOnGuide('matched');
     } else if (name === 'unknown') {
       state = 'unknown';
       paintUnknown();
+      frameOnGuide('unknown');
+    } else if (name === 'closed') {
+      state = 'closed';
+      paintClosedAbsent({ name: 'أحمد محمود' }, { group: store.listGroups()[0] || null });
       frameOnGuide('unknown');
     } else if (name === 'notyet') {
       state = 'notyet';

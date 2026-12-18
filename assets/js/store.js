@@ -314,8 +314,11 @@
       if (mine && mine.status === 'open') {
         return { ok: true, state: 'present', group: g, session: mine };
       }
+      /* A closed lesson is not the camera's business any more: the teacher
+         pressed «انتهى», so the camera records nothing and only reports what
+         the record already says. A latecomer is his to mark by hand. */
       if (mine && mine.status === 'closed') {
-        return { ok: true, state: 'late', group: g, session: mine };
+        return { ok: false, reason: 'closed', group: g, session: mine };
       }
       var open = this.openSessionNow();
       return {
