@@ -172,33 +172,10 @@
     cardIn.style.animation = '';
   }
 
-  /* What the kiosk says when nobody is in front of it. The group whose time it
-     is, or the plain truth that no group's time has come: a student who walks
-     up at four o'clock and sees his own name on a card needs to know before he
-     stands there that nothing is being taken right now. */
   function paintIdle() {
-    var cur = store.currentGroup();
-    if (cur) {
-      paint('idle',
-        '<div class="st"><span class="dot"></span><b>' + esc(cur.group.name) + '</b>' +
-        '<span class="t">قف قدام الكاميرا وهنعرفك</span></div>');
-      return;
-    }
     paint('idle',
-      '<div class="st" data-tone="waiting"><span class="dot"></span><b>مفيش مجموعة دلوقتي</b>' +
-      '<span class="t">الحضور بيتسجل في ميعاد المجموعة</span></div>');
-  }
-
-  /* Recognised, and no group's time: nothing is written. The card says who he
-     is and that the record is empty, because a student walking away believing
-     he was marked is the one failure this screen must never produce. */
-  function paintNoGroup(student) {
-    paint('nogroup',
-      '<div class="who">' +
-        '<span class="badge unk" aria-hidden="true">!</span>' +
-        '<div class="who-t"><b>' + esc(student.name) + '</b>' +
-        '<span>مفيش مجموعة معادها دلوقتي · مفيش حضور اتسجل</span></div>' +
-      '</div>');
+      '<div class="st"><span class="dot"></span><b>جاهز</b>' +
+      '<span class="t">قف قدام الكاميرا وهنعرفك</span></div>');
   }
 
   /* The camera can be live before the engine is: the weights are still
@@ -314,12 +291,11 @@
      box that cannot be wrong beats a box that tracks and sometimes lies. */
   function markFace() {
     reticle.dataset.face = '1';
-    reticle.dataset.tone = (state === 'unknown' || state === 'nogroup') ? 'unknown'
+    reticle.dataset.tone = state === 'unknown' ? 'unknown'
       : state === 'matched' ? 'matched' : 'seen';
     tag.dataset.on = '1';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
-      : state === 'nogroup' ? 'مفيش مجموعة'
       : 'بنتعرّف…';
   }
 
@@ -429,20 +405,6 @@
     if (!student) { resetSession(); return; }
     var now = Date.now();
 
-    /* No group's time is not a session. He is recognised, the card tells him
-       so, and nothing is written: an attendance row that belongs to no group
-       is a row the teacher cannot explain, and Bo asked for exactly this. */
-    var cur = store.currentGroup();
-    if (!cur) {
-      lastMatchedId = studentId;
-      state = 'nogroup';
-      cardUntil = now + CARD_MS;
-      paintNoGroup(student);
-      syncReticle();
-      if (navigator.vibrate) { try { navigator.vibrate(18); } catch (e) {} }
-      return;
-    }
-
     /* The record is written here, on the frame the vote named him, before the
        card is painted and before anything is shown: the card is a display, not
        the thing that records. It is then pushed off the device at once instead
@@ -453,7 +415,7 @@
     lastMatchedId = studentId;
     state = 'matched';
     cardUntil = now + CARD_MS;
-    paintMatched(student, res.already, cur.group.name);
+    paintMatched(student, res.already, student.group || null);
     syncReticle();
     chime();
     if (navigator.vibrate) { try { navigator.vibrate(28); } catch (e) {} }
@@ -462,11 +424,10 @@
   // Called after the state changes so the reticle and its label agree with the card.
   function syncReticle() {
     if (reticle.dataset.face !== '1') return;
-    reticle.dataset.tone = (state === 'unknown' || state === 'nogroup') ? 'unknown'
+    reticle.dataset.tone = state === 'unknown' ? 'unknown'
       : state === 'matched' ? 'matched' : 'seen';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
-      : state === 'nogroup' ? 'مفيش مجموعة'
       : 'بنتعرّف…';
   }
 
@@ -724,24 +685,9 @@
     if (el) el.textContent = text;
   }
 
-  /* The timetable turns over while the kiosk stands there: a group starts, or
-     its window closes. The card follows it, so the room is never told «جاهز»
-     at a time when nothing is being taken. */
-  var groupKey = null;
-
-  function syncGroup() {
-    var cur = store.currentGroup();
-    var k = cur ? cur.group.id : '';
-    if (k === groupKey) return;
-    groupKey = k;
-    if (state === 'idle') paintIdle();
-    else if ((state === 'matched' || state === 'nogroup') && Date.now() >= cardUntil) toIdle();
-  }
-
   function step() {
     if (!camOn || paused || busy || !modelsReady) return;
     if (video.readyState < 2 || !video.videoWidth) return;
-    syncGroup();
 
     busy = true;
 
@@ -1244,16 +1190,11 @@
     paused = true;
     if (name === 'matched') {
       state = 'matched';
-      var cur = store.currentGroup();
-      paintMatched({ name: 'أحمد محمود' }, false, cur ? cur.group.name : null);
+      paintMatched({ name: 'أحمد محمود' }, false, 'رياضيات · ١ ثانوي');
       frameOnGuide('matched');
     } else if (name === 'unknown') {
       state = 'unknown';
       paintUnknown();
-      frameOnGuide('unknown');
-    } else if (name === 'nogroup') {
-      state = 'nogroup';
-      paintNoGroup({ name: 'أحمد محمود' });
       frameOnGuide('unknown');
     } else if (name === 'closed') {
       state = 'idle';

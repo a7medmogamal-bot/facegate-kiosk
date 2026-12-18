@@ -249,22 +249,16 @@
        record. "بعذر" is a record with state 'excused' — the student did not
        come, and it does not count against him anywhere: not in the counts, not
        in the drop warning, not in the message to his parent. */
-    /* A mark carries the group whose time it was, worked out from the clock
-       rather than chosen by anyone. `own` says the student belongs to that
-       group; `offWindow` says he was marked while a different group (or no
-       group) had the room. Neither refuses the mark: a student standing at
-       the camera is at the centre, and the teacher decides what it means. */
+    /* A mark belongs to the student, not to the clock: his own group, taken
+       from his record, and the time it happened. Nothing gates a mark and no
+       group has to be "current" — a student standing at the camera is at the
+       centre, whatever the hour says. */
     markAttendance: function (studentId, opts) {
       opts = opts || {};
       var day = opts.day || dayKey();
       var state = opts.state || 'present';
       var s = this.studentById(studentId);
-      var groupId = opts.groupId;
-      if (groupId === undefined) {
-        var cur = this.currentGroup();
-        groupId = cur ? cur.group.id : null;
-      }
-      var own = !!(s && s.groupId && groupId && s.groupId === groupId);
+      var groupId = (opts.groupId !== undefined) ? opts.groupId : ((s && s.groupId) || null);
       var existing = this.db.attendance.filter(function (a) {
         return a.studentId === studentId && a.day === day;
       })[0];
@@ -274,8 +268,6 @@
       }
       var rec = { id: uid('a_'), studentId: studentId, day: day, state: state,
         groupId: groupId || null,
-        own: own,
-        offWindow: !!(s && s.groupId && groupId && !own),
         sessionId: null,
         // How he got in: 'face', 'card', 'code', or 'teacher' when it was put in
         // by hand. A week of card-only days is a thing the teacher should see.
@@ -413,61 +405,6 @@
       return this.db.groups.filter(function (g) {
         return (g.days || []).indexOf(wd) >= 0 && minutesOf(g.time) !== null;
       }).sort(function (a, b) { return minutesOf(a.time) - minutesOf(b.time); });
-    },
-
-    // When this group holds the room on this day: { start, end } in minutes.
-    groupWindow: function (group, day) {
-      if (!group) return null;
-      var start = minutesOf(group.time);
-      if (start === null) return null;
-      var today = this.groupsMeetingOn(day);
-      var end = start + GROUP_MINUTES;
-      for (var i = 0; i < today.length; i++) {
-        var nxt = minutesOf(today[i].time);
-        if (nxt > start) { end = nxt; break; }
-      }
-      return { start: start, end: end };
-    },
-
-    /* Every group whose time it is right now, in start order. More than one
-       means two groups share a start, or one has run past the next one's. */
-    currentGroups: function (at) {
-      at = at || new Date();
-      var day = dayKey(at);
-      var now = at.getHours() * 60 + at.getMinutes();
-      var today = this.groupsMeetingOn(day);
-      var out = [];
-      for (var i = 0; i < today.length; i++) {
-        var g = today[i];
-        var w = this.groupWindow(g, day);
-        if (!w || now < w.start || now >= w.end) continue;
-        out.push({ group: g, start: w.start, end: w.end, day: day });
-      }
-      return out;
-    },
-
-    // The group an arrival is filed under when the student's own one is not
-    // current: the latest start that has begun.
-    currentGroup: function (at) {
-      var list = this.currentGroups(at);
-      return list.length ? list[list.length - 1] : null;
-    },
-
-    // What is next, today or in the days after it: { group, day, start } or null.
-    nextGroup: function (at) {
-      at = at || new Date();
-      var now = at.getHours() * 60 + at.getMinutes();
-      for (var d = 0; d < 8; d++) {
-        var day = new Date(at.getFullYear(), at.getMonth(), at.getDate() + d);
-        var key = dayKey(day);
-        var list = this.groupsMeetingOn(key);
-        for (var i = 0; i < list.length; i++) {
-          var start = minutesOf(list[i].time);
-          if (d === 0 && start <= now) continue;
-          return { group: list[i], day: key, start: start };
-        }
-      }
-      return null;
     },
 
     /* --- exams and marks ------------------------------------------
