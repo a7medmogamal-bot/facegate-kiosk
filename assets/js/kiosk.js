@@ -499,10 +499,20 @@
        alert, and the admin draws it that way. */
     var rec = null;
     try { rec = store.reportUnknown({ descriptor: list }); } catch (e) { rec = null; }
-    if (rec && sync && typeof sync.pushNow === 'function') sync.pushNow();
 
+    /* The line under the card is a claim about the teacher's screen, not about
+       this phone: it says «اتسجل» only when the upload that puts it there has
+       actually come back. A row that is only on the device is a row the teacher
+       cannot see, and telling him otherwise is worse than saying nothing. */
     var stored = rec && store.openAlerts().some(function (a) { return a.id === rec.id; });
-    setNotifyLine(stored ? 'ok' : 'fail');
+    if (!stored) {
+      setNotifyLine('fail');
+    } else if (sync && typeof sync.pushNow === 'function') {
+      sync.pushNow().then(function (ok) { setNotifyLine(ok ? 'ok' : 'fail'); })
+        .catch(function () { setNotifyLine('fail'); });
+    } else {
+      setNotifyLine('ok');
+    }
 
     if (rec) {
       var photos = window.FaceGatePhotos;

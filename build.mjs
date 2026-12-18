@@ -201,7 +201,7 @@ for (const page of ['index.html', 'login.html']) {
 // domains never share a cache, and a list built from the files actually
 // written, so the kiosk never asks for an admin file it does not have and the
 // admin never asks for a model that is not in its output.
-const cache = 'facegate-' + app + '-v16';
+const cache = 'facegate-' + app + '-v17';
 const shell = ['.', 'index.html', 'assets/js/env.js']
   .concat(written.filter((f) => f !== 'index.html'))
   .map((f) => "  './" + f + "'")

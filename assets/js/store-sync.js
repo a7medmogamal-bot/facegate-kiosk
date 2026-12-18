@@ -410,6 +410,14 @@
       });
     }
 
+    /* A row that failed to upload is retried on its own, every twenty seconds,
+       until it lands. Without this a stranger filed while the signal blinked
+       stays on the phone until somebody happens to write something else, which
+       on a quiet evening is never. */
+    var retry = setInterval(function () {
+      if (state.mode === 'error' && !busy) push().catch(function () {});
+    }, 20000);
+
     // every write in the store goes through _save: one hook, nothing to forget
     var origSave = store._save;
     store._save = function () {
@@ -432,22 +440,40 @@
         '-' + String(d.getDate()).padStart(2, '0');
     }
 
+    /* RunQuery needs a parent, and it is the whole point: without one the query
+       is asked of the database root, so `alerts` means a top-level collection
+       called alerts instead of accounts/{uid}/alerts. That mistake returns an
+       empty list with no error at all, which is exactly how a stranger can be
+       filed and never arrive. The parent is the account document itself. */
+    var rootDoc = 'projects/' + cfg.projectId + '/databases/(default)/documents/accounts/' +
+      encodeURIComponent(cfg.uid);
+
     function live(onRows) {
       if (typeof document !== 'undefined' && document.hidden) return Promise.resolve(null);
-      var day = ymd(new Date());
+      /* One field, one range, no second filter: a query that needs a composite
+         index is a query that fails on a project nobody built the index for,
+         and it fails as an empty list rather than an error. `updatedAt` is the
+         field every row already carries, so this asks only for what changed in
+         the last minute and a half: a handful of documents a tick instead of
+         the whole day's attendance every three seconds. */
+      var since = Date.now() - 90000;
       return Promise.all([
         fs.runQuery({
+          parent: rootDoc,
           structuredQuery: {
             from: [{ collectionId: 'attendance' }],
-            where: { fieldFilter: { field: { fieldPath: 'day' }, op: 'EQUAL', value: { stringValue: day } } },
-            limit: 500
+            where: { fieldFilter: { field: { fieldPath: 'updatedAt' }, op: 'GREATER_THAN_OR_EQUAL',
+              value: { integerValue: String(since) } } },
+            limit: 400
           }
         }),
         fs.runQuery({
+          parent: rootDoc,
           structuredQuery: {
             from: [{ collectionId: 'alerts' }],
-            where: { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'new' } } },
-            limit: 80
+            where: { fieldFilter: { field: { fieldPath: 'updatedAt' }, op: 'GREATER_THAN_OR_EQUAL',
+              value: { integerValue: String(since) } } },
+            limit: 200
           }
         })
       ]).then(function (res) {
@@ -523,6 +549,7 @@
       destroy: function () {
         store._save = origSave;
         if (timer) clearTimeout(timer);
+        if (retry) clearInterval(retry);
       }
     };
   }
