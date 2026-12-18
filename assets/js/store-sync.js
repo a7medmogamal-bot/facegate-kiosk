@@ -22,7 +22,7 @@
 (function () {
   'use strict';
 
-  var COLLECTIONS = ['students', 'groups', 'sessions', 'attendance', 'payments', 'alerts', 'contacts'];
+  var COLLECTIONS = ['students', 'groups', 'sessions', 'attendance', 'payments', 'exams', 'marks', 'alerts', 'contacts'];
 
   /* ---------------- Firestore's typed values ---------------- */
 
@@ -418,6 +418,75 @@
       return r;
     };
 
+    /* ---- what the dashboard watches while it is open ----
+       A kiosk files an attendance row the moment a student is recognised and a
+       stranger alert the moment a face is unknown. The dashboard cannot wait
+       for a reload to show either, so it asks for exactly those two
+       collections, only what today can hold, on a short timer. Everything else
+       still travels on the full reconcile: this is a watch, not a second sync.
+
+       It is a query, not a list, because the rules that keep one account's
+       rows out of another's read the document's fields. */
+    function ymd(d) {
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+        '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    function live(onRows) {
+      if (typeof document !== 'undefined' && document.hidden) return Promise.resolve(null);
+      var day = ymd(new Date());
+      return Promise.all([
+        fs.runQuery({
+          structuredQuery: {
+            from: [{ collectionId: 'attendance' }],
+            where: { fieldFilter: { field: { fieldPath: 'day' }, op: 'EQUAL', value: { stringValue: day } } },
+            limit: 500
+          }
+        }),
+        fs.runQuery({
+          structuredQuery: {
+            from: [{ collectionId: 'alerts' }],
+            where: { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'new' } } },
+            limit: 80
+          }
+        })
+      ]).then(function (res) {
+        var added = 0, changed = 0, addedRows = [];
+        [['attendance', res[0]], ['alerts', res[1]]].forEach(function (pair) {
+          var coll = pair[0];
+          var rows = pair[1] || [];
+          var have = {};
+          (store.db[coll] || []).forEach(function (r, i) { have[rowId(coll, r, i)] = r; });
+          rows.forEach(function (row) {
+            var id = rowId(coll, row, 0);
+            var mine = have[id];
+            /* One mark per student per day, whichever device made it: two
+               devices that both saw the same arrival must not leave him
+               marked twice on the sheet. */
+            if (!mine && coll === 'attendance' && row.studentId && row.day) {
+              mine = (store.db.attendance || []).filter(function (x) {
+                return x.studentId === row.studentId && x.day === row.day;
+              })[0] || null;
+            }
+            if (!mine) { store.db[coll].push(row); added++; addedRows.push(row); return; }
+            if (rowTime(row) > rowTime(mine)) {
+              var at = store.db[coll].indexOf(mine);
+              if (at >= 0) { store.db[coll][at] = row; changed++; }
+            }
+          });
+        });
+        if (added || changed) {
+          try { store._save({ quiet: true }); } catch (e) {}
+          if (typeof onRows === 'function') onRows(addedRows, added, changed);
+        }
+        state.lastLive = Date.now();
+        return { added: added, changed: changed };
+      }).catch(function (e) {
+        state.liveError = String((e && e.message) || e);
+        return null;
+      });
+    }
+
     /* The measurements measure.html files: list them and delete one. Both go
        through the rules that only let an account touch its own documents. */
     var diagnostics = {
@@ -441,6 +510,11 @@
       /* pull again and adopt whatever changed elsewhere: a student enrolled on
          the dashboard, or one deleted there */
       refresh: reconcile,
+      /* the two collections a teacher watches, asked every few seconds */
+      live: live,
+      /* send now, without waiting out the debounce: a mark made at the door
+         should not sit on the phone for a second first */
+      pushNow: function () { return push().catch(function () { return false; }); },
       push: push,
       pull: pull,
       /* the SDK refreshes the token on its own schedule; the mirror is told

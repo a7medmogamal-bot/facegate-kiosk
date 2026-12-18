@@ -1,33 +1,29 @@
-# FaceGate — camera kiosk
+# FaceGate — the camera kiosk
 
-The phone that stands at the door. A student looks at the camera, the browser
-recognises them on the device and marks them present. Nothing is sent anywhere
-unless a stranger's face is photographed.
+This repository is the kiosk app itself, ready to serve. It is the only place a
+face is ever taken.
 
-## Deploying it
+- Entry: `index.html` (the camera screen). `/` serves it.
+- Service worker cache: `facegate-kiosk-v16`
+- There is no admin page, no admin script and no admin stylesheet here:
+  `/admin.html` and `/assets/js/admin.js` are 404 on purpose.
 
-Import this repository in Vercel and change nothing: it is a plain static site
-at the root, no framework, no build, no output directory. That version runs
-fully on the phone and keeps its data there.
+## Vercel
 
-To let a stranger's photo reach the teacher's phone from another device, add
-the Imgbb key:
+- Framework Preset: **Other**
+- Build Command: `node build.mjs kiosk` (it writes `assets/js/env.js` from the
+  environment and leaves the files alone, because this tree is already built)
+- Output Directory: `.`
+- Environment variable: `IMGBB_KEY` — the only one. Without it a stranger's
+  frame stays on the device instead of being uploaded.
 
-| Vercel field | Value |
-| --- | --- |
-| Build Command | `node build.mjs` |
-| Output Directory | `.` |
-| Environment Variable | `IMGBB_KEY` = the key from imgbb.com |
+Firebase keys are not environment variables: they live in `assets/js/config.js`
+and both apps read the same file, which is what makes them talk to the same
+Firebase project.
 
-The build writes only `assets/js/env.js`. Everything else is already here.
+## What is in here
 
-## Sign-in
-
-Firebase Authentication's own Google provider. There is no OAuth client id to
-set: the site's domain only has to be listed in the Firebase project under
-Authentication → Settings → Authorized domains.
-
-## What this repository does not contain
-
-No teacher dashboard, no admin page, no face models for enrolment: the engine
-it ships is only what recognition needs. The dashboard is a separate site.
+The camera screen, the face engine (`assets/js/face-engine.js`), its runtime
+(`assets/vendor/ort/`) and the two models (`assets/models/`), the store and its
+Firebase mirror, the sign-in page, and `measure.html` for measuring this phone's
+own recognition distances.

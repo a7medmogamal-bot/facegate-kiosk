@@ -5,7 +5,7 @@
 
    Only registered on https, so local development never runs a stale copy. */
 
-const CACHE = 'facegate-kiosk-v15';
+const CACHE = 'facegate-kiosk-v16';
 
 /* What the door needs when the wifi does not work: the pages, the code that
    runs them, the face engine, its two models and the runtime. Each file is
@@ -19,6 +19,7 @@ const SHELL = [
   './login.html',
   './assets/css/fonts.css',
   './assets/css/login.css',
+  './assets/css/picker.css',
   './assets/fonts/alex-arabic.woff2',
   './assets/fonts/alex-latin.woff2',
   './assets/js/config.js',
@@ -26,6 +27,7 @@ const SHELL = [
   './assets/js/store.js',
   './assets/js/store-sync.js',
   './assets/js/photos.js',
+  './assets/js/picker.js',
   './assets/js/login-card.js',
   './assets/js/login.js',
   './assets/vendor/firebase/firebase-app-compat.js',

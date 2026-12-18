@@ -1,0 +1,56 @@
+/* FaceGate — the picker's own look.
+   One control, used by the dashboard and the kiosk, so the two never disagree
+   about what a choice looks like. Nothing here relies on the browser's native
+   select: there is no select. */
+
+.pk{
+  display:flex;align-items:center;gap:8px;width:100%;min-height:46px;padding:0 13px;
+  border-radius:11px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);
+  color:#F7F8F9;font:inherit;font-size:13.5px;text-align:start;cursor:pointer;
+  transition:border-color .15s cubic-bezier(.2,.8,.2,1),background .15s cubic-bezier(.2,.8,.2,1);
+}
+.pk:hover{border-color:rgba(255,255,255,.18)}
+.pk[aria-expanded="true"]{border-color:rgba(198,242,78,.42);background:rgba(198,242,78,.06)}
+.pk[data-empty="1"] .pk-v{color:rgba(247,248,249,.4)}
+.pk-v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-c{width:16px;height:16px;flex:0 0 auto;color:rgba(247,248,249,.45)}
+.pk[aria-expanded="true"] .pk-c{color:#C6F24E}
+
+.pk-w{
+  position:fixed;inset:0;z-index:200;display:flex;align-items:flex-end;
+  background:rgba(4,5,7,.62);backdrop-filter:blur(4px);
+}
+.pk-w[hidden]{display:none}
+.pk-s{
+  width:100%;max-height:76dvh;display:flex;flex-direction:column;
+  background:#0F1216;border:1px solid rgba(255,255,255,.08);border-top-left-radius:20px;
+  border-top-right-radius:20px;padding:4px 0 10px;
+  box-shadow:0 -24px 60px rgba(0,0,0,.55);
+  animation:pkUp .22s cubic-bezier(.2,.8,.2,1);
+}
+@keyframes pkUp{from{transform:translateY(20px);opacity:.35}to{transform:none;opacity:1}}
+.pk-h{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px 8px}
+.pk-h b{font-size:14px;font-weight:600}
+.pk-x{
+  width:32px;height:32px;border-radius:10px;border:1px solid rgba(255,255,255,.1);
+  background:transparent;color:#F7F8F9;font-size:12.5px;cursor:pointer;
+}
+.pk-list{overflow:auto;padding:4px 10px 8px;display:grid;gap:3px;-webkit-overflow-scrolling:touch}
+.pk-r{
+  display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:10px 12px;
+  border-radius:12px;background:transparent;border:1px solid transparent;
+  color:#F7F8F9;font:inherit;text-align:start;cursor:pointer;
+}
+.pk-r:hover{background:rgba(255,255,255,.05)}
+.pk-r[aria-selected="true"]{background:rgba(198,242,78,.11);border-color:rgba(198,242,78,.28)}
+.pk-r .t{flex:1;min-width:0;display:grid;gap:2px}
+.pk-r .t b{font-size:14px;font-weight:600}
+.pk-r .t em{font-style:normal;font-size:11px;color:rgba(247,248,249,.45)}
+.pk-tick{width:18px;height:18px;flex:0 0 auto;color:#C6F24E;opacity:0}
+.pk-r[aria-selected="true"] .pk-tick{opacity:1}
+.pk-empty{padding:16px 18px 22px;font-size:12.5px;color:rgba(247,248,249,.45);line-height:1.7}
+
+@media (min-width:861px){
+  .pk-w{align-items:center;justify-content:center}
+  .pk-s{width:min(430px,92vw);border-radius:18px;max-height:70vh;padding-bottom:6px}
+}

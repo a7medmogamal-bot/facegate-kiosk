@@ -318,6 +318,7 @@ button,input{font:inherit;color:inherit}
 .enroll{display:flex;flex-direction:column;gap:9px}
 .enroll h3{margin:0;font-size:14px;font-weight:700}
 .enroll p{margin:0;font-size:12px;color:var(--ink-3);line-height:1.6}
+.pick-wrap{margin:8px 0 0}
 .enroll input{
   width:100%;padding:13px 14px;border-radius:13px;
   background:rgba(255,255,255,.05);

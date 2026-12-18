@@ -119,7 +119,11 @@
   var UNKNOWN_MS = 6000;   // the same for "not enrolled"
   var NEED_MATCH = 2;      // consecutive hits before we believe a match
   var NEED_UNKNOWN = 3;    // consecutive misses before we say "unknown"
-  var SEEN_LIMIT = 10;     // frames a face may stand there before it is a stranger
+  /* Frames a face may stand there before it is a stranger. The engine's own
+     window is five, so six is one window plus one frame of grace: enough for a
+     genuine student whose first frame was soft, and short enough that the
+     teacher hears about a stranger while the stranger is still in the room. */
+  var SEEN_LIMIT = 6;
 
   var state = 'idle';      // idle | seen | matched | unknown | error
   var cardUntil = 0;       // display only: nothing waits behind it
@@ -168,10 +172,33 @@
     cardIn.style.animation = '';
   }
 
+  /* What the kiosk says when nobody is in front of it. The group whose time it
+     is, or the plain truth that no group's time has come: a student who walks
+     up at four o'clock and sees his own name on a card needs to know before he
+     stands there that nothing is being taken right now. */
   function paintIdle() {
+    var cur = store.currentGroup();
+    if (cur) {
+      paint('idle',
+        '<div class="st"><span class="dot"></span><b>' + esc(cur.group.name) + '</b>' +
+        '<span class="t">قف قدام الكاميرا وهنعرفك</span></div>');
+      return;
+    }
     paint('idle',
-      '<div class="st"><span class="dot"></span><b>جاهز</b>' +
-      '<span class="t">قف قدام الكاميرا وهنعرفك</span></div>');
+      '<div class="st" data-tone="waiting"><span class="dot"></span><b>مفيش مجموعة دلوقتي</b>' +
+      '<span class="t">الحضور بيتسجل في ميعاد المجموعة</span></div>');
+  }
+
+  /* Recognised, and no group's time: nothing is written. The card says who he
+     is and that the record is empty, because a student walking away believing
+     he was marked is the one failure this screen must never produce. */
+  function paintNoGroup(student) {
+    paint('nogroup',
+      '<div class="who">' +
+        '<span class="badge unk" aria-hidden="true">!</span>' +
+        '<div class="who-t"><b>' + esc(student.name) + '</b>' +
+        '<span>مفيش مجموعة معادها دلوقتي · مفيش حضور اتسجل</span></div>' +
+      '</div>');
   }
 
   /* The camera can be live before the engine is: the weights are still
@@ -192,14 +219,15 @@
 
   // The card is read by the next student in the queue, so it carries the
   // name, the fact of the record and the time, and nothing else.
-  function paintMatched(student, already) {
+  function paintMatched(student, already, groupName) {
     paint('matched',
       '<div class="who">' +
         '<span class="badge ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" ' +
         'stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">' +
         '<path d="M20 6L9 17l-5-5"></path></svg></span>' +
         '<div class="who-t"><b>' + esc(student.name) + '</b>' +
-        '<span>' + (already ? 'مسجل قبل كده · ' : 'تم تسجيل حضورك · ') + fmtTime(new Date()) + '</span></div>' +
+        '<span>' + (already ? 'مسجل قبل كده · ' : 'تم تسجيل حضورك · ') + fmtTime(new Date()) +
+          (groupName ? ' · ' + esc(groupName) : '') + '</span></div>' +
       '</div>');
   }
 
@@ -286,10 +314,12 @@
      box that cannot be wrong beats a box that tracks and sometimes lies. */
   function markFace() {
     reticle.dataset.face = '1';
-    reticle.dataset.tone = state === 'unknown' ? 'unknown' : state === 'matched' ? 'matched' : 'seen';
+    reticle.dataset.tone = (state === 'unknown' || state === 'nogroup') ? 'unknown'
+      : state === 'matched' ? 'matched' : 'seen';
     tag.dataset.on = '1';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
+      : state === 'nogroup' ? 'مفيش مجموعة'
       : 'بنتعرّف…';
   }
 
@@ -399,11 +429,31 @@
     if (!student) { resetSession(); return; }
     var now = Date.now();
 
+    /* No group's time is not a session. He is recognised, the card tells him
+       so, and nothing is written: an attendance row that belongs to no group
+       is a row the teacher cannot explain, and Bo asked for exactly this. */
+    var cur = store.currentGroup();
+    if (!cur) {
+      lastMatchedId = studentId;
+      state = 'nogroup';
+      cardUntil = now + CARD_MS;
+      paintNoGroup(student);
+      syncReticle();
+      if (navigator.vibrate) { try { navigator.vibrate(18); } catch (e) {} }
+      return;
+    }
+
+    /* The record is written here, on the frame the vote named him, before the
+       card is painted and before anything is shown: the card is a display, not
+       the thing that records. It is then pushed off the device at once instead
+       of waiting out the mirror's debounce, so the teacher's screen has it
+       while the student is still standing there. */
     var res = store.markAttendance(studentId, { via: via || 'face' });
+    if (sync && typeof sync.pushNow === 'function') sync.pushNow();
     lastMatchedId = studentId;
     state = 'matched';
     cardUntil = now + CARD_MS;
-    paintMatched(student, res.already);
+    paintMatched(student, res.already, cur.group.name);
     syncReticle();
     chime();
     if (navigator.vibrate) { try { navigator.vibrate(28); } catch (e) {} }
@@ -412,9 +462,11 @@
   // Called after the state changes so the reticle and its label agree with the card.
   function syncReticle() {
     if (reticle.dataset.face !== '1') return;
-    reticle.dataset.tone = state === 'unknown' ? 'unknown' : state === 'matched' ? 'matched' : 'seen';
+    reticle.dataset.tone = (state === 'unknown' || state === 'nogroup') ? 'unknown'
+      : state === 'matched' ? 'matched' : 'seen';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
+      : state === 'nogroup' ? 'مفيش مجموعة'
       : 'بنتعرّف…';
   }
 
@@ -438,25 +490,35 @@
     // folds a repeat of the same person into the open notification instead
     // of stacking a new one.
     var list = desc ? Array.from(desc) : null;
-    var photos = window.FaceGatePhotos;
-    bestThumb()
-      .then(function (thumb) {
-        if (!thumb) return null;
-        return photos ? photos.upload(thumb) : { url: thumb };
-      })
-      .then(function (photo) {
-        return store.reportUnknown({ photo: photo, descriptor: list });
-      })
-      .catch(function () {
-        try { return store.reportUnknown({ photo: null, descriptor: list }); } catch (e) { return null; }
-      })
-      .then(function (rec) {
-        // Only now, and only if the record is actually in the store, does the
-        // card tell the teacher he was notified. A kiosk that says it when it
-        // is not true teaches him to stop looking.
-        var stored = rec && store.openAlerts().some(function (a) { return a.id === rec.id; });
-        setNotifyLine(stored ? 'ok' : 'fail');
-      });
+
+    /* The alert is filed first, with no picture in it, and the picture follows
+       on the same record a moment later. That order is the whole point: the
+       teacher is told about the stranger while the stranger is still standing
+       there, instead of after the camera has spent a second choosing a frame
+       and the upload has finished. An alert with no picture yet is still an
+       alert, and the admin draws it that way. */
+    var rec = null;
+    try { rec = store.reportUnknown({ descriptor: list }); } catch (e) { rec = null; }
+    if (rec && sync && typeof sync.pushNow === 'function') sync.pushNow();
+
+    var stored = rec && store.openAlerts().some(function (a) { return a.id === rec.id; });
+    setNotifyLine(stored ? 'ok' : 'fail');
+
+    if (rec) {
+      var photos = window.FaceGatePhotos;
+      bestFrame()
+        .then(function (frame) {
+          if (!frame) return null;
+          return photos ? photos.upload(frame) : { url: frame };
+        })
+        .then(function (photo) {
+          if (!photo) return null;
+          store.attachAlertPhoto(rec.id, photo, photo);
+          if (sync && typeof sync.pushNow === 'function') sync.pushNow();
+          return photo;
+        })
+        .catch(function () { /* the alert already stands without a picture */ });
+    }
     paintUnknown();
     syncReticle();
     if (navigator.vibrate) { try { navigator.vibrate([12, 60, 12]); } catch (e) {} }
@@ -567,60 +629,58 @@
     }
   }
 
-  // Six frames over about a second, keeping the best-looking one.
-  function bestThumb() {
-    var best = null, bestScore = -1, biggestArea = 0, tries = 0;
+  /* The picture the teacher asked for is the whole frame, not a crop of the
+     face: he wants to see the room, and he has been told that whoever stands
+     behind the stranger is in it too. So the frame is kept as the camera
+     delivered it, and the crop survives only inside this function, as a way of
+     scoring which of a few frames is the sharpest.
+
+     One frame is whatever happened to be on screen, so a few are sampled while
+     the person is still standing there and the sharpest one wins, measured
+     where the face is: a sharp frame of a turned head is worse than a slightly
+     soft one looking at the camera. The alert itself does not wait for this. */
+  var FRAME_MAX = 1280;    // the long side of the kept frame, in pixels
+
+  function frameCanvas() {
+    var vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    var k = Math.min(1, FRAME_MAX / Math.max(vw, vh));
+    var c = document.createElement('canvas');
+    c.width = Math.round(vw * k);
+    c.height = Math.round(vh * k);
+    var cx = c.getContext('2d');
+    cx.drawImage(video, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  function frameShot() {
+    var c = frameCanvas();
+    if (!c) return null;
+    try { return c.toDataURL('image/jpeg', 0.72); } catch (e) { return null; }
+  }
+
+  // Four frames over about half a second, keeping the sharpest one.
+  function bestFrame() {
+    var best = null, bestScore = -1, tries = 0;
     function step() {
-      if (tries >= 6) return Promise.resolve(best);
+      if (tries >= 4) return Promise.resolve(best);
       tries++;
       return face.detectBox(video).then(function (r) {
         var b = toVideoBox(r);
+        var score = 0;
         if (b && b.width > 0) {
-          var area = b.width * b.height;
-          if (area > biggestArea) biggestArea = area;
-          var c = cropThumb(b);
-          if (c) {
-            var aspect = b.width / b.height;                       // a straight-on face is taller than wide
-            var straight = 1 - Math.min(1, Math.abs(aspect - 0.78) / 0.6);
-            var size = Math.min(1, area / (biggestArea || area));
-            var score = Math.min(1, sharpness(c) / 600) * 0.55 + straight * 0.3 + size * 0.15;
-            if (score > bestScore) { bestScore = score; best = c.toDataURL('image/jpeg', 0.72); }
-          }
+          var c = cropThumb(b);            // scoring only; never stored
+          if (c) score = sharpness(c);
         }
-        return new Promise(function (r) { setTimeout(r, 140); }).then(step);
+        if (best === null || score > bestScore) {
+          var shot = frameShot();
+          if (shot) { best = shot; bestScore = score; }
+        }
+        return new Promise(function (res) { setTimeout(res, 110); }).then(step);
       }).catch(function () { return best; });
     }
     return step();
   }
-
-  /* A small crop of the face for the teacher's notification. Big enough to
-     recognise someone across a room, small enough that it costs nothing to
-     keep: 160px on the long side, JPEG. */
-  function captureThumb(box) {
-    try {
-      var vw = video.videoWidth, vh = video.videoHeight;
-      if (!vw || !vh) return null;
-      var pad = 0.22;      // the face with a margin, not the person
-      var bx = box ? Math.max(0, box.x - box.width * pad) : vw * 0.25;
-      var by = box ? Math.max(0, box.y - box.height * pad) : vh * 0.15;
-      var bw = box ? Math.min(vw - bx, box.width * (1 + pad * 2)) : vw * 0.5;
-      var bh = box ? Math.min(vh - by, box.height * (1 + pad * 2)) : vh * 0.6;
-      var c = document.createElement('canvas');
-      // 320 on the long side: this frame has one job, letting a teacher say
-    // "that is Ahmed's brother" at a glance
-    var scale = 320 / Math.max(bw, bh);
-      c.width = Math.round(bw * scale);
-      c.height = Math.round(bh * scale);
-      var cx = c.getContext('2d');
-      cx.translate(c.width, 0);
-      cx.scale(-1, 1);                     // the preview is mirrored, so the crop is too
-      cx.drawImage(video, bx, by, bw, bh, 0, 0, c.width, c.height);
-      return c.toDataURL('image/jpeg', 0.62);
-    } catch (e) {
-      return null;
-    }
-  }
-
 
   /* ---------------- loop ---------------- */
 
@@ -654,9 +714,24 @@
     if (el) el.textContent = text;
   }
 
+  /* The timetable turns over while the kiosk stands there: a group starts, or
+     its window closes. The card follows it, so the room is never told «جاهز»
+     at a time when nothing is being taken. */
+  var groupKey = null;
+
+  function syncGroup() {
+    var cur = store.currentGroup();
+    var k = cur ? cur.group.id : '';
+    if (k === groupKey) return;
+    groupKey = k;
+    if (state === 'idle') paintIdle();
+    else if ((state === 'matched' || state === 'nogroup') && Date.now() >= cardUntil) toIdle();
+  }
+
   function step() {
     if (!camOn || paused || busy || !modelsReady) return;
     if (video.readyState < 2 || !video.videoWidth) return;
+    syncGroup();
 
     busy = true;
 
@@ -815,7 +890,33 @@
 
   var enrollBusy = false;
 
-  function enrollFace(name, group, consentBy) {
+  /* The group is picked from the groups the teacher already made, never typed:
+     a name typed twice is two groups, and then nobody is expected anywhere. */
+  var groupPicker = null;
+
+  function mountGroupPicker() {
+    if (!window.FaceGatePicker) return;
+    var host = $('#enrollGroupHost');
+    if (!host) return;
+    var opts = [{ value: '', label: 'من غير مجموعة', note: 'مش بيتحسب في ميعاد أي مجموعة' }];
+    store.listGroups().forEach(function (g) {
+      var days = (g.days || []).map(function (n) {
+        return ['سبت', 'حد', 'تنين', 'تلات', 'أربع', 'خميس', 'جمعة'][(Number(n) + 1) % 7];
+      }).join(' · ');
+      opts.push({ value: g.id, label: g.name, note: (days || 'من غير أيام') + (g.time ? ' · ' + g.time : '') });
+    });
+    var was = groupPicker ? groupPicker.value() : '';
+    groupPicker = window.FaceGatePicker.mount(host, {
+      id: 'enrollGroup',
+      title: 'اختار المجموعة',
+      value: was || '',
+      placeholder: 'من غير مجموعة',
+      empty: 'مفيش مجموعات لسه. المستر بيعملها من لوحة المستر.',
+      options: opts
+    });
+  }
+
+  function enrollFace(name, groupId, consentBy) {
     if (enrollBusy) return Promise.resolve({ ok: false, error: 'مشغول' });
     if (!name || !name.trim()) return Promise.resolve({ ok: false, error: 'اكتب اسم الطالب' });
     if (!consentBy || !consentBy.trim()) {
@@ -838,9 +939,11 @@
          phone, and this is the only moment the person is standing there to be
          shot again. */
       var check = (typeof face.enrolCheck === 'function') ? face.enrolCheck(r.descriptors) : null;
+      var grp = groupId ? store.groupById(groupId) : null;
       var student = store.addStudent({
         name: name.trim(),
-        group: (group || '').trim(),
+        groupId: grp ? grp.id : null,
+        group: grp ? grp.name : '',
         descriptor: r.descriptors[0],
         descriptors: r.descriptors,
         consent: { by: consentBy.trim(), relation: null, at: Date.now() },
@@ -859,6 +962,7 @@
 
   function openSheet() {
     paused = true;
+    mountGroupPicker();
     sheetWrap.hidden = false;
     requestAnimationFrame(function () { sheetWrap.dataset.open = '1'; });
     refreshSheet();
@@ -1068,7 +1172,7 @@
     var btn = this;
     var msg = $('#enrollMsg');
     var name = $('#enrollName').value;
-    var group = $('#enrollGroup').value;
+    var group = $('#enrollGroup') ? $('#enrollGroup').value : '';
     var consent = $('#enrollConsent').value;
     if (!consent.trim()) { msg.textContent = 'اكتب مين وافق من ولي الأمر الأول'; return; }
     btn.disabled = true;
@@ -1089,7 +1193,7 @@
             ? 'اتسجل ' + r.student.name + '. لو الكاميرا ما عرفتكش، سجّله تاني في نور أحسن.'
             : 'تم تسجيل ' + r.student.name + '. قف قدام الكاميرا وهيتعرّف عليه.';
       $('#enrollName').value = '';
-      $('#enrollGroup').value = '';
+      if (groupPicker) groupPicker.set('', true);
       $('#enrollConsent').value = '';
       refreshSheet();
     });
@@ -1130,12 +1234,21 @@
     paused = true;
     if (name === 'matched') {
       state = 'matched';
-      paintMatched({ name: 'أحمد محمود' }, false);
+      var cur = store.currentGroup();
+      paintMatched({ name: 'أحمد محمود' }, false, cur ? cur.group.name : null);
       frameOnGuide('matched');
     } else if (name === 'unknown') {
       state = 'unknown';
       paintUnknown();
       frameOnGuide('unknown');
+    } else if (name === 'nogroup') {
+      state = 'nogroup';
+      paintNoGroup({ name: 'أحمد محمود' });
+      frameOnGuide('unknown');
+    } else if (name === 'closed') {
+      state = 'idle';
+      paintIdle();
+      clearReticle();
     } else if (name === 'settings') {
       openSheet();
     } else {
