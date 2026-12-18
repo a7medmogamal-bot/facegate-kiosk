@@ -1234,15 +1234,16 @@
       .then(function () {
         if (STATIC) return true;
         bootMsg('بنشغّل الكاميرا…');
-        /* The engine can reuse the last five landmarks for a frame or two to
-           save the detector. At a door that is the wrong trade: the next
-           student's first frames would be aligned to the previous student's
-           face, and the engine only clears the box when it finds no face at
-           all, which never happens while somebody is standing there. Measured
-           on one person's photographs, a descriptor embedded against the
-           previous photo's landmarks went from 0.77 to 1.25 - refused. The
-           speed comes from the decisive first frame instead. */
-        if (face && typeof face.setTracking === 'function') face.setTracking(0);
+        /* The engine reuses the last five landmarks for up to two frames to
+           skip the detector, which is about a third of a frame on a phone. It
+           is safe only because the box cannot outlive a visit: the engine
+           drops it on a greeting, on an identity change, on a failed match and
+           on every rebuild. Measured before that was true, one person's
+           descriptor embedded against the previous photograph's landmarks went
+           from 0.77 to 1.25 - refused - which is why the box must never cross
+           an identity boundary. If the kiosk ever stops resetting on a
+           greeting, this line is the one to turn back to 0. */
+        if (face && typeof face.setTracking === 'function') face.setTracking(2);
         modelsReady = true;
         face.rebuild(store.listStudents());
         // a build that cannot count faces cannot refuse a crowd, so it does not

@@ -52,7 +52,7 @@
     // Measured: moving the points by up to 6 px changes the median genuine
     // distance from 0.811 to 0.819 and acceptance not at all, so a face that
     // drifts a few pixels between frames does not need a fresh detection.
-    trackFrames: 2,
+    trackFrames: 0,        // off unless the kiosk asks for it
     duplicateThreshold: 0.89,  // cosine 0.6: the same face under two names
     embSize: 112,
     // r50 is the strongest print that runs in a browser: 42 MB int8, 224 ms a
@@ -87,7 +87,7 @@
 
   var ready = false, ort = null, detSess = null, embSess = null;
   var perf = { loadMs: 0, detMs: [], embMs: [] };
-  var track = { kps: null, age: 0 };
+  var track = { kps: null, age: 0, who: null };
   function median(a) {
     if (!a.length) return null;
     var b = a.slice().sort(function (x, y) { return x - y; });
@@ -556,6 +556,7 @@
   /* ------------------------------------------------------------- gallery */
 
   function rebuild(students) {
+    track.kps = null; track.age = 0; track.who = null;
     gallery = new Map();
     legacy = new Set();
     (students || []).forEach(function (s) {
@@ -671,6 +672,7 @@
             spread = Math.max(spread, Math.sqrt(dy * dy + dp * dp));
           }
         }
+        track.kps = null; track.age = 0; track.who = null;
         return Promise.resolve({
           ok: kept.length >= (opts.min || 5),
           descriptors: kept.map(function (k) { return Array.from(k.vec); }),
@@ -744,14 +746,28 @@
       };
     }
 
-    function score(descriptor) {
+    function score(descriptor, tracked) {
       var hit = descriptor ? identify(descriptor) : null;
+      // the box belongs to the person who was last seen, not to the door
+      if (!hit || (hit && track.who && hit.studentId !== track.who)) {
+        track.kps = null; track.age = 0; track.who = null;
+      }
+      if (hit) track.who = hit.studentId;
       frames.push(hit ? { id: hit.studentId, sim: hit.similarity } : { id: null, sim: -2 });
       if (frames.length > window) frames.shift();
       var r = result();
+      r.tracked = !!tracked;
+      r.distance = hit ? +hit.distance.toFixed(3) : null;
+      // once somebody has been greeted the visit is over, so the next frame must
+      // look for a face itself rather than inherit this one's box. Without this,
+      // the next student's first frames are aligned to the last student's
+      // landmarks, which is how a genuine student measured 1.251 and was refused.
+      if (r.studentId) { track.kps = null; track.age = 0; track.who = null; }
       // decisive: one frame this far inside the threshold does not need a
-      // second opinion, and the door does not wait for one
-      if (hit && hit.distance <= decisive) {
+      // second opinion - but only a frame the detector actually looked at. A
+      // tracked frame carries the previous frame's points, and a decisive
+      // accept must never be made on a box nobody refreshed.
+      if (hit && !tracked && hit.distance <= decisive) {
         r.studentId = hit.studentId; r.decisive = true; r.hits = Math.max(r.hits, 1);
         r.score = hit.similarity;
       }
@@ -765,11 +781,11 @@
          for it twice. Always a promise, like every call here. */
       push: function (input) {
         var isVec = input && (input instanceof Float32Array || Array.isArray(input)) && input.length === 512;
-        if (isVec) return Promise.resolve(score(input));
-        return detect(input).then(function (r) { return score(r ? r.descriptor : null); });
+        if (isVec) return Promise.resolve(score(input, false));
+        return detect(input).then(function (r) { return score(r ? r.descriptor : null, r ? !!r.tracked : false); });
       },
       result: result,
-      reset: function () { frames = []; }
+      reset: function () { frames = []; track.kps = null; track.age = 0; track.who = null; }
     };
   }
 
@@ -1098,7 +1114,8 @@
     setDetectorInput: function (s) { CFG.detSize = Math.max(160, Math.min(640, s | 0)); },
     setThreshold: function (d) { CFG.matchThreshold = d; },
     setDecisive: function (d) { CFG.decisiveThreshold = d; },
-    setTracking: function (n) { CFG.trackFrames = Math.max(0, n | 0); track.kps = null; },
+    setTracking: function (n) { CFG.trackFrames = Math.max(0, n | 0); track.kps = null; track.age = 0; track.who = null; },
+    resetTracking: function () { track.kps = null; track.age = 0; track.who = null; },
     capture: capture,
     enrol: enrol,
     gate: gate,
