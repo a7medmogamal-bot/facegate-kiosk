@@ -99,8 +99,7 @@
 
 <section>
   <h2>تصدير</h2>
-  <p class="sub" id="whatSaves">لما تدوس «ابعت النتيجة» بيتحفظ في حسابك سجل واحد فيه المسافات العشر وزمن القياس ونوع الجهاز والمتصفح والحساب اللي داخل بيه، ومفيش صور ولا أي حاجة تانية.</p>
-  <div class="row"><button class="primary" id="send">ابعت النتيجة</button><button id="runOnly">قيس من غير ما يتحفظ</button><button id="copy">انسخ الأرقام</button></div>
+  <div class="row"><button class="primary" id="send">ابعت النتيجة</button><button id="copy">انسخ الأرقام</button></div>
   <div id="sendOut" class="sub" style="margin-top:8px"></div>
   <details><summary>JSON</summary><pre id="json">—</pre></details>
 </section>
@@ -324,26 +323,8 @@
     };
   }
 
-  /* A run that saves nothing. Same measurement, same numbers on the page, no
-     document: for anyone who would rather not leave a record. */
-  document.getElementById('runOnly').onclick = async function () {
-    var btn = document.getElementById('runOnly');
-    var out = document.getElementById('sendOut');
-    btn.disabled = true;
-    try {
-      if (!stream) await start();
-      if (!gallery.length) await enrol();
-      if (!report.probes.length) await probe();
-      out.innerHTML = '<span class="ok">القياس خلص. الأرقام فوق، ومفيش حاجة اتحفظت.</span>';
-    } catch (e) {
-      out.innerHTML = '<span class="bad">مش عارفين نكمل: ' + (e && (e.name || e.message)) + '</span>';
-    }
-    btn.disabled = false;
-  };
-
   document.getElementById('send').onclick = async function () {
     var out = document.getElementById('sendOut');
-    if (!report.probes.length) { out.innerHTML = 'قيس الأول («ابدأ القياس» أو «قيس من غير ما يتحفظ»)، وبعدها ابعت.'; return; }
     var doc = buildDoc();
     document.getElementById('json').textContent = JSON.stringify(doc, null, 1);
     if (!window.firebase || !window.FACEGATE_FIREBASE || window.__noFbConfig) {
@@ -356,10 +337,8 @@
       var user = firebase.auth().currentUser;
       if (!user) { out.innerHTML = 'محتاج تسجيل دخول. سجّل دخول على الكشك الأول، وبعدها ارجع للصفحة دي.'; return; }
       out.innerHTML = 'بيتبعت…';
-      /* the uid is what the rule checks and what the dashboard reads; the
-         address is not needed for anything, so it is not stored */
       await firebase.firestore().collection(FB_COLLECTION).add(Object.assign({}, doc, {
-        uid: user.uid,
+        uid: user.uid, email: user.email || null,
         atServer: firebase.firestore.FieldValue.serverTimestamp()
       }));
       out.innerHTML = '<span class="ok">اتبعتها. المستر هيلاقيها في التشخيص.</span>';

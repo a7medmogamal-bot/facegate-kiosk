@@ -77,7 +77,7 @@
        the room something that is no longer true, so it comes down now rather
        than at the end of its four seconds. */
     if (state === 'matched' && lastMatchedId && !store.studentById(lastMatchedId)) {
-      lockUntil = 0;
+      cardUntil = 0;
       lastMatchedId = null;
       toIdle();
     }
@@ -115,19 +115,20 @@
 
   // Timing knobs, all in ms.
   var TICK = 150;          // detection cadence
-  var LOCK_MS = 4800;      // how long a result stays on screen
-  var UNKNOWN_MS = 6500;   // how long "not enrolled" stays up
-  var REPEAT_MS = 120000;  // same student not greeted twice inside 2 min
+  var CARD_MS = 4000;      // how long a greeting stays on screen with nobody there
+  var UNKNOWN_MS = 6000;   // the same for "not enrolled"
   var NEED_MATCH = 2;      // consecutive hits before we believe a match
   var NEED_UNKNOWN = 3;    // consecutive misses before we say "unknown"
   var SEEN_LIMIT = 10;     // frames a face may stand there before it is a stranger
 
   var state = 'idle';      // idle | seen | matched | unknown | error
-  var lockUntil = 0;
+  var cardUntil = 0;       // display only: nothing waits behind it
   var matchStreak = 0;
   var unknownStreak = 0;
-  var lastGreet = {};
-  var lastMatchedId = null;   // whose card is on screen, for a roster change
+  var lastMatchedId = null;   // whose card is on screen
+  var strangerShown = false;  // one alert per appearance, not one per frame
+  var noFaceRun = 0;          // consecutive frames with nobody in them
+  var crowdRun = 0;           // consecutive frames with more than one face
   var camOn = false;
   var paused = false;
   var busy = false;
@@ -198,7 +199,7 @@
         'stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">' +
         '<path d="M20 6L9 17l-5-5"></path></svg></span>' +
         '<div class="who-t"><b>' + esc(student.name) + '</b>' +
-        '<span>تم تسجيل حضورك · ' + fmtTime(new Date()) + (already ? ' · كان مسجّل' : '') + '</span></div>' +
+        '<span>' + (already ? 'مسجل قبل كده · ' : 'تم تسجيل حضورك · ') + fmtTime(new Date()) + '</span></div>' +
       '</div>');
   }
 
@@ -389,24 +390,19 @@
     }, { passive: true });
   });
 
+  /* A face in the box is greeted, every time, including someone already marked
+     today: the card says «مسجل قبل كده» instead of hiding it. What is not
+     repeated is the *card* for a person who has not left the box - that is the
+     flicker Bo saw - and the caller decides that by comparing identities. */
   function recognise(studentId, via) {
     var student = store.studentById(studentId);
-    if (!student) return;
+    if (!student) { resetSession(); return; }
     var now = Date.now();
 
-    if (lastGreet[studentId] && now - lastGreet[studentId] < REPEAT_MS) {
-      // Already greeted a moment ago: let them walk off, don't repeat.
-      state = 'idle';
-      paintIdle();
-      lockUntil = now + 2500;
-      return;
-    }
-
     var res = store.markAttendance(studentId, { via: via || 'face' });
-    lastGreet[studentId] = now;
     lastMatchedId = studentId;
     state = 'matched';
-    lockUntil = now + LOCK_MS;
+    cardUntil = now + CARD_MS;
     paintMatched(student, res.already);
     syncReticle();
     chime();
@@ -436,7 +432,7 @@
 
   function markUnknown(desc, box) {
     state = 'unknown';
-    lockUntil = Date.now() + UNKNOWN_MS;
+    cardUntil = Date.now() + UNKNOWN_MS;
     // Goes out on its own, with the face in it, nothing to tap. The photo
     // goes up as a small frame and the teacher gets the link; the store
     // folds a repeat of the same person into the open notification instead
@@ -485,18 +481,27 @@
        embedded once, not twice. */
     return faceSession.push(d).then(function (v) {
       if (v.studentId) {
-        faceSession = face.session();
-        seenFrames = 0;
-        // the decision is the engine's, and it is final: the student stands, is
-        // recognised and walks in. Nothing is asked of him at the door.
+        /* The same person, still in the box: the card already says his name, and
+           repainting it every frame is what made the screen flicker. */
+        if (v.studentId === lastMatchedId) { seenFrames = 0; return; }
+        /* A different face. The window belonged to the last person, so it goes,
+           and the new face is served now - not after a cooldown. */
+        resetSession();
+        strangerShown = false;
         recognise(v.studentId, 'face');
         return;
       }
-      if (state !== 'seen' && seenFrames >= 2) { state = 'seen'; paintSeen(); }
+      /* «بنتعرّف…» belongs to the start of an appearance, not to every frame:
+         repainting it over a stranger card two frames after that card appeared
+         is a flicker of its own. */
+      if (state === 'idle' && seenFrames >= 2) { state = 'seen'; paintSeen(); }
       /* A stranger is a face that has had two full windows of chances and still
-         has nobody agreeing. Five frames was one window, and it condemned a
-         student whose first frames were soft because he was still walking up. */
-      if (seenFrames >= SEEN_LIMIT) { resetSession(); markUnknown(d, box); }
+         has nobody agreeing. One alert per appearance: the card stays, the
+         window keeps moving, and the alert is not re-filed every six seconds. */
+      if (seenFrames >= SEEN_LIMIT) {
+        if (!strangerShown) { strangerShown = true; markUnknown(d, box); }
+        else { resetSession(); }
+      }
     });
   }
 
@@ -654,48 +659,61 @@
     if (video.readyState < 2 || !video.videoWidth) return;
 
     busy = true;
-    var locked = Date.now() < lockUntil;
 
-    /* While a result is on screen the box is only tracked. Otherwise the kiosk
-       asks how many faces are in the frame before it looks at any of them: one
-       face, two frames in a row, or nobody gets greeted. */
-    if (!locked) {
-      face.faceCount(video).then(function (n) {
-        if (n === 1) oneFaceStreak++; else oneFaceStreak = 0;
-        if (n > 1) { busy = false; paintCrowd(); return; }
-        if (n === 0) {
-          busy = false;
-          clearReticle();
-          if (state !== 'idle') toIdle();
-          return;
-        }
-        if (oneFaceStreak < 2) { busy = false; return; }
-        decide();
-      }).catch(function (e) {
+    /* Every frame is counted and voted on, card or no card. The card used to
+       stop the loop for four seconds, which meant the next person in a queue
+       waited behind a screen that had already done its job: the card is a
+       display, and nothing waits behind it. */
+    face.faceCount(video).then(function (n) {
+      /* Two frames of two faces before the crowd card: one frame that sees a
+         second face where there is none - a poster, a reflection - used to
+         cancel the vote and tell the student to step aside for nothing. */
+      if (n > 1) {
+        oneFaceStreak = 0; noFaceRun = 0; crowdRun++;
         busy = false;
-        console.warn('FaceGate count:', e);
-      });
-      return;
-    }
-    decide();
+        if (crowdRun >= 2) paintCrowd();
+        return;
+      }
+      crowdRun = 0;
+      if (n === 0) {
+        oneFaceStreak = 0;
+        noFaceRun++;
+        /* One missed detection is a blink. Two in a row is a person who has
+           gone, and only then does the next one start from an empty window. */
+        if (noFaceRun >= 2) {
+          clearReticle();
+          resetSession();
+          strangerShown = false;
+          lastMatchedId = null;
+          if (state !== 'idle' && Date.now() >= cardUntil) toIdle();
+        }
+        busy = false;
+        return;
+      }
+      noFaceRun = 0;
+      oneFaceStreak++;
+      if (oneFaceStreak < 2) { busy = false; return; }
+      decide();
+    }).catch(function (e) {
+      busy = false;
+      console.warn('FaceGate count:', e);
+    });
   }
 
   function decide() {
-    var locked = Date.now() < lockUntil;
-    (locked ? face.detectBox(video) : face.detect(video)).then(function (det) {
-      busy = false;
+    face.detect(video).then(function (det) {
       countTensors();
       if (!det) {
+        busy = false;
         clearReticle();
         matchStreak = 0;
         unknownStreak = 0;
-        if (state !== 'idle' && Date.now() >= lockUntil) toIdle();
         return;
       }
       var vbox = toVideoBox(det);
-      if (!locked && tooClose(vbox)) { paintStepBack(); return; }
+      if (tooClose(vbox)) { busy = false; paintStepBack(); return; }
       markFace();
-      if (locked || !det.descriptor) return;
+      if (!det.descriptor) { busy = false; return; }
       /* The vote is a promise, so the loop stays busy until it has looked at
          this frame: two frames scored at once would put the window out of
          order and could greet on a frame that came before the last miss. */
@@ -920,6 +938,15 @@
       msg.textContent = 'مفيش وش واضح قدام الكاميرا. خلّي الطالب يقف قصادها في نور كويس وجرّب تاني.';
       return;
     }
+    /* The face's width in the frame, kept out of the sentence and under it:
+       it is the number that says whether the camera is delivering a face big
+       enough to recognise, and it is the one thing only his phone can answer. */
+    var size = $('#checkSize');
+    if (size) {
+      var w = r.quality && r.quality.faceWidth;
+      size.hidden = !w;
+      size.textContent = w ? 'حجم الوش في الكادر: ' + Math.round(w) + ' بكسل' : '';
+    }
     /* selfCheck() reports the distance to the nearest student whether or not it
        was inside the threshold, so one field covers both cases. */
     var band = checkBand(r.distance, r.threshold);
@@ -984,7 +1011,11 @@
     var hh = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
     var who = a.studentId ? nameOf(a.studentId) : (a.best || a.nearest || '—');
     var dist = (a.distance == null) ? '—' : n2(a.distance);
-    return hh + '  ' + (a.kind || 'detect') + '  ' + who + '  ' + dist + (a.faceFound === false ? '  no-face' : '');
+    /* the face's width in the frame, so the size the camera actually delivers
+       is a number in the log instead of a guess about his phone */
+    var wide = (a.faceWidth == null) ? '' : '  ' + Math.round(a.faceWidth) + 'px';
+    return hh + '  ' + (a.kind || 'detect') + '  ' + who + '  ' + dist + wide +
+      (a.faceFound === false ? '  no-face' : '');
   }
 
   function saveAttempts() {
@@ -1130,9 +1161,10 @@
     // the card says "not enrolled" the kiosk re-checks now, on the next
     // frame, instead of making them wait out the lock and step back in.
     if (store.listStudents().length !== before && (state === 'unknown' || state === 'matched')) {
-      lockUntil = 0;
+      cardUntil = 0;
       matchStreak = 0;
       unknownStreak = 0;
+      lastMatchedId = null;
       toIdle();
     }
   });
@@ -1163,7 +1195,7 @@
     reset: function () {
       store.reset();
       face.rebuild([]);
-      lastGreet = {};
+      lastMatchedId = null;
       toIdle();
       refreshSheet();
     },
@@ -1202,6 +1234,15 @@
       .then(function () {
         if (STATIC) return true;
         bootMsg('بنشغّل الكاميرا…');
+        /* The engine can reuse the last five landmarks for a frame or two to
+           save the detector. At a door that is the wrong trade: the next
+           student's first frames would be aligned to the previous student's
+           face, and the engine only clears the box when it finds no face at
+           all, which never happens while somebody is standing there. Measured
+           on one person's photographs, a descriptor embedded against the
+           previous photo's landmarks went from 0.77 to 1.25 - refused. The
+           speed comes from the decisive first frame instead. */
+        if (face && typeof face.setTracking === 'function') face.setTracking(0);
         modelsReady = true;
         face.rebuild(store.listStudents());
         // a build that cannot count faces cannot refuse a crowd, so it does not

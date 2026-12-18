@@ -413,3 +413,6 @@ button,input{font:inherit;color:inherit}
 /* .check is a flex column, and a flex container ignores the hidden attribute
    unless it is told; without this an empty block shows its heading. */
 .check[hidden]{display:none}
+
+/* the technical line under the camera check: how big the face is in the frame */
+.check-size{margin:4px 0 0;font-size:11px;color:var(--ink-4);font-variant-numeric:tabular-nums}
