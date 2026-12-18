@@ -196,15 +196,32 @@
 
   // The card is read by the next student in the queue, so it carries the
   // name, the fact of the record and the time, and nothing else.
-  function paintMatched(student, already, groupName) {
+  function paintMatched(student, already, groupName, late) {
     paint('matched',
       '<div class="who">' +
         '<span class="badge ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" ' +
         'stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">' +
         '<path d="M20 6L9 17l-5-5"></path></svg></span>' +
         '<div class="who-t"><b>' + esc(student.name) + '</b>' +
-        '<span>' + (already ? 'مسجل قبل كده · ' : 'تم تسجيل حضورك · ') + fmtTime(new Date()) +
+        '<span>' + (already ? 'مسجل قبل كده · '
+            : late ? 'تم تسجيل حضورك متأخر · ' : 'تم تسجيل حضورك · ') + fmtTime(new Date()) +
           (groupName ? ' · ' + esc(groupName) : '') + '</span></div>' +
+      '</div>');
+  }
+
+  /* His group's lesson is not the one running, so nothing is written and the
+     card says exactly that: which group is open, and that his own has not
+     started. A student walking away believing he was marked is the one failure
+     this screen must never produce. */
+  function paintNotYet(student, gate) {
+    var line = gate && gate.open
+      ? 'دلوقتي حصة ' + gate.open.name + ' · استنى حصة مجموعتك'
+      : (gate && gate.group ? gate.group.name + ' لسه مابدأتش' : 'لسه مفيش حصة لمجموعتك');
+    paint('notyet',
+      '<div class="who">' +
+        '<span class="badge unk" aria-hidden="true">!</span>' +
+        '<div class="who-t"><b>' + esc(student.name) + '</b>' +
+        '<span>' + esc(line) + ' · مفيش حضور اتسجل</span></div>' +
       '</div>');
   }
 
@@ -291,11 +308,12 @@
      box that cannot be wrong beats a box that tracks and sometimes lies. */
   function markFace() {
     reticle.dataset.face = '1';
-    reticle.dataset.tone = state === 'unknown' ? 'unknown'
+    reticle.dataset.tone = (state === 'unknown' || state === 'notyet') ? 'unknown'
       : state === 'matched' ? 'matched' : 'seen';
     tag.dataset.on = '1';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
+      : state === 'notyet' ? 'مفيش حضور'
       : 'بنتعرّف…';
   }
 
@@ -411,11 +429,21 @@
        of waiting out the mirror's debounce, so the teacher's screen has it
        while the student is still standing there. */
     var res = store.markAttendance(studentId, { via: via || 'face' });
+    if (res && res.skipped) {
+      lastMatchedId = studentId;
+      state = 'notyet';
+      cardUntil = now + CARD_MS;
+      paintNotYet(student, res);
+      syncReticle();
+      if (navigator.vibrate) { try { navigator.vibrate(18); } catch (e) {} }
+      return;
+    }
     if (sync && typeof sync.pushNow === 'function') sync.pushNow();
     lastMatchedId = studentId;
     state = 'matched';
     cardUntil = now + CARD_MS;
-    paintMatched(student, res.already, student.group || null);
+    paintMatched(student, res.already, student.group || null,
+      !!(res.record && res.record.state === 'late'));
     syncReticle();
     chime();
     if (navigator.vibrate) { try { navigator.vibrate(28); } catch (e) {} }
@@ -424,10 +452,11 @@
   // Called after the state changes so the reticle and its label agree with the card.
   function syncReticle() {
     if (reticle.dataset.face !== '1') return;
-    reticle.dataset.tone = state === 'unknown' ? 'unknown'
+    reticle.dataset.tone = (state === 'unknown' || state === 'notyet') ? 'unknown'
       : state === 'matched' ? 'matched' : 'seen';
     tag.textContent = state === 'matched' ? 'متعرّف عليه'
       : state === 'unknown' ? 'مش متسجل'
+      : state === 'notyet' ? 'مفيش حضور'
       : 'بنتعرّف…';
   }
 
@@ -685,9 +714,21 @@
     if (el) el.textContent = text;
   }
 
+  /* An empty corridor does not need a detector pass six times a second. After
+     ten seconds with nobody in frame the loop drops to about one pass a second
+     and returns to full speed on the first face: a phone that runs cooler all
+     evening is a phone that still recognises quickly at the busiest minute. */
+  var IDLE_AFTER = 10000;
+  var IDLE_TICK = 900;
+  var lastFaceAt = Date.now();
+  var lastStepAt = 0;
+
   function step() {
     if (!camOn || paused || busy || !modelsReady) return;
     if (video.readyState < 2 || !video.videoWidth) return;
+    var idle = (Date.now() - lastFaceAt) > IDLE_AFTER;
+    if (idle && (Date.now() - lastStepAt) < IDLE_TICK) return;
+    lastStepAt = Date.now();
 
     busy = true;
 
@@ -706,6 +747,7 @@
         return;
       }
       crowdRun = 0;
+      if (n > 0) lastFaceAt = Date.now();
       if (n === 0) {
         oneFaceStreak = 0;
         noFaceRun++;
@@ -798,10 +840,53 @@
     stage.dataset.facing = mirror ? 'user' : 'environment';
   }
 
+  /* The camera can stop while the page looks alive: another app takes it, the
+     OS revokes it, a call comes in. Before this, the only guard was a silent
+     readyState check, so the kiosk kept drawing a frozen frame and recognised
+     nobody, with nothing on screen to say why. Now the track is watched, and a
+     track that ends or stays muted puts an honest card up and offers the one
+     action that fixes it. */
+  function cameraLost(why) {
+    if (!camOn) return;
+    noteDiagnostic('camera', 'stopped: ' + (why || 'track ended'));
+    camOn = false;
+    clearReticle();
+    stage.dataset.cam = 'off';
+    live.dataset.off = '1';
+    live.querySelector('span').textContent = 'الكاميرا وقفت';
+    paintCameraStopped(why);
+  }
+
+  function paintCameraStopped(why) {
+    paintError('الكاميرا وقفت',
+      (why === 'muted'
+        ? 'حد فتح الكاميرا من تطبيق تاني، أو جالنا مكالمة.'
+        : 'المتصفح قطع الكاميرا.') +
+      ' دوس جرّب تاني. لو ما رجعتش، اقفل التطبيقات اللي بتستخدم الكاميرا.', true);
+  }
+
+  function watchStream(stream) {
+    var track = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+    if (!track) return;
+    track.addEventListener('ended', function () { cameraLost('ended'); });
+    track.addEventListener('mute', function () {
+      // a mute that lasts is a camera somebody else has; a short one is a blip
+      setTimeout(function () {
+        if (track.muted && track.readyState !== 'ended') cameraLost('muted');
+      }, 2000);
+    });
+  }
+
   function startCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return Promise.reject(Object.assign(new Error('no getUserMedia'), { name: 'NotSupported' }));
     }
+    // a restart must not leave the old stream holding the camera
+    try {
+      var old = video.srcObject;
+      if (old && old.getTracks) old.getTracks().forEach(function (t) { t.stop(); });
+      video.srcObject = null;
+    } catch (e) {}
     var want = {
       video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false
@@ -816,6 +901,7 @@
       })
       .then(function (stream) {
       applyFacing(stream);
+      watchStream(stream);
       video.srcObject = stream;
       return video.play();
     }).then(function () {
@@ -827,12 +913,37 @@
     });
   }
 
+  /* A kiosk phone must not dim while a queue is standing in front of it, and a
+     wake lock is not something you ask for once. The browser drops it whenever
+     the page is hidden - a notification, an app switch, a home-button press -
+     and nothing brings it back on its own, so the phone is then free to lock
+     and the door is a black screen until somebody touches it. So: take it, watch
+     for it being released, take it again when the page comes back, and retry
+     while the page is visible in case it was dropped for another reason (battery
+     saver, a permission change). */
+  var wakeLock = null;
+
   function askWakeLock() {
-    // A kiosk phone must not dim while a queue is standing in front of it.
-    if (navigator.wakeLock && navigator.wakeLock.request) {
-      navigator.wakeLock.request('screen').catch(function () {});
-    }
+    if (!navigator.wakeLock || !navigator.wakeLock.request) return Promise.resolve(null);
+    if (wakeLock && !wakeLock.released) return Promise.resolve(wakeLock);
+    return navigator.wakeLock.request('screen').then(function (lock) {
+      wakeLock = lock;
+      lock.addEventListener('release', function () { if (wakeLock === lock) wakeLock = null; });
+      return lock;
+    }).catch(function () { wakeLock = null; return null; });
   }
+
+  function keepAwake() {
+    if (!camOn || document.hidden) return;
+    askWakeLock();
+  }
+
+  window.addEventListener('pageshow', keepAwake);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) keepAwake();
+  });
+  // a lock dropped while the page stayed visible is taken again within 20s
+  setInterval(keepAwake, 20000);
 
   /* ---------------- clock ---------------- */
 
@@ -872,6 +983,26 @@
     });
   }
 
+  function sampleFrames(count, gapMs) {
+    var shots = [];
+    return new Promise(function (done) {
+      (function next() {
+        if (shots.length >= count || !camOn) return done(shots);
+        try {
+          var vw = video.videoWidth, vh = video.videoHeight;
+          if (!vw || !vh) return done(shots);
+          var k = Math.min(1, 720 / Math.max(vw, vh));
+          var c = document.createElement('canvas');
+          c.width = Math.round(vw * k);
+          c.height = Math.round(vh * k);
+          c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+          shots.push(c);
+        } catch (e) { return done(shots); }
+        setTimeout(next, gapMs);
+      })();
+    });
+  }
+
   function enrollFace(name, groupId, consentBy) {
     if (enrollBusy) return Promise.resolve({ ok: false, error: 'مشغول' });
     if (!name || !name.trim()) return Promise.resolve({ ok: false, error: 'اكتب اسم الطالب' });
@@ -881,9 +1012,16 @@
     if (!camOn) return Promise.resolve({ ok: false, error: 'الكاميرا مش شغالة' });
 
     enrollBusy = true;
-    var attempts = new Array(24).fill(video);
 
-    return face.enrol(attempts, { want: 5, min: 5 }).then(function (r) {
+    /* Frames taken over time, not one frame handed over many times. The engine
+       re-reads each input when it grades it, but the samples have to be spaced
+       for the pose gate to have anything to choose between: a student standing
+       still shifts a little over two seconds, and that little is the difference
+       between five usable poses and five copies of one. Twelve frames about
+       160ms apart is roughly two seconds of standing there. */
+    return sampleFrames(12, 160).then(function (frames) {
+      return face.enrol(frames, { want: 5, min: 5 });
+    }).then(function (r) {
       enrollBusy = false;
       if (!r.ok) {
         var why = (r.refused || []).slice(0, 3).join(' · ');
@@ -1132,7 +1270,7 @@
     var consent = $('#enrollConsent').value;
     if (!consent.trim()) { msg.textContent = 'اكتب مين وافق من ولي الأمر الأول'; return; }
     btn.disabled = true;
-    msg.textContent = 'خلّي وشك في الكادر… بناخد 3 لقطات';
+    msg.textContent = 'خلّي وشك في الكادر… بناخد 5 لقطات، لف وشك شوية يمين وشمال';
     enrollFace(name, group, consent).then(function (r) {
       btn.disabled = false;
       if (!r.ok) { msg.textContent = r.error; return; }
@@ -1196,6 +1334,18 @@
       state = 'unknown';
       paintUnknown();
       frameOnGuide('unknown');
+    } else if (name === 'notyet') {
+      state = 'notyet';
+      var g1 = store.listGroups()[0] || null;
+      var g2 = store.listGroups()[1] || null;
+      paintNotYet({ name: 'أحمد محمود' }, { ok: false, reason: 'not-started', group: g2, open: g1 });
+      frameOnGuide('unknown');
+    } else if (name === 'camera') {
+      camOn = false;
+      clearReticle();
+      live.dataset.off = '1';
+      live.querySelector('span').textContent = 'الكاميرا وقفت';
+      paintCameraStopped('ended');
     } else if (name === 'closed') {
       state = 'idle';
       paintIdle();

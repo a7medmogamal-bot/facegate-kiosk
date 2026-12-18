@@ -209,6 +209,7 @@
         address: (data.address || '').trim(),
         group: (data.group || '').trim(),
         groupId: data.groupId || null,
+        year: data.year || null,
         code: data.code || makeCode(taken),
         descriptor: data.descriptor || null,
         descriptors: data.descriptors || null,   // multi-shot enrolment, later
@@ -259,6 +260,17 @@
       var state = opts.state || 'present';
       var s = this.studentById(studentId);
       var groupId = (opts.groupId !== undefined) ? opts.groupId : ((s && s.groupId) || null);
+
+      /* A face earns the mark its own group's lesson allows; the teacher's own
+         hand on the grid marks whatever he says. */
+      if (opts.via === 'face' && !opts.state) {
+        var gate = this.attendanceGate(studentId, opts.at ? new Date(opts.at) : new Date());
+        if (!gate.ok) {
+          return { skipped: true, reason: gate.reason, group: gate.group, open: gate.open, already: false };
+        }
+        state = gate.state;
+        groupId = gate.group ? gate.group.id : groupId;
+      }
       var existing = this.db.attendance.filter(function (a) {
         return a.studentId === studentId && a.day === day;
       })[0];
@@ -276,6 +288,40 @@
       this.db.attendance.push(rec);
       this._save();
       return { record: rec, already: false };
+    },
+
+    /* --- which mark a face earns ---
+       Attendance belongs to the group whose lesson is open. His group open:
+       حاضر. His group already closed: متأخر. His group has not started, or a
+       different group is the open one: nothing is written, and the kiosk says
+       so plainly instead of filing him into a lesson that is not his. */
+
+    sessionFor: function (groupId, day) {
+      var d = day || dayKey();
+      return this.db.sessions.filter(function (x) {
+        return x.groupId === groupId && x.day === d;
+      })[0] || null;
+    },
+
+    attendanceGate: function (studentId, at) {
+      at = at || new Date();
+      var day = dayKey(at);
+      var st = this.studentById(studentId);
+      if (!st) return { ok: false, reason: 'no-student' };
+      if (!st.groupId) return { ok: false, reason: 'no-group', group: null };
+      var g = this.groupById(st.groupId);
+      var mine = this.sessionFor(st.groupId, day);
+      if (mine && mine.status === 'open') {
+        return { ok: true, state: 'present', group: g, session: mine };
+      }
+      if (mine && mine.status === 'closed') {
+        return { ok: true, state: 'late', group: g, session: mine };
+      }
+      var open = this.openSessionNow();
+      return {
+        ok: false, reason: 'not-started', group: g,
+        open: open ? this.groupById(open.groupId) : null
+      };
     },
 
     // The teacher's own hand on one day: حاضر -> بعذر -> غايب -> حاضر.
@@ -307,6 +353,11 @@
     attendedToday: function (studentId) {
       var rec = this.attendanceOn(studentId);
       return !!rec && rec.state !== 'excused';
+    },
+
+    // حاضر or متأخر: he came, whatever time he walked in.
+    cameOn: function (rec) {
+      return !!rec && (rec.state === 'present' || rec.state === 'late');
     },
 
     // Days a student was actually in the room inside one month ('2026-12').
@@ -405,6 +456,90 @@
       return this.db.groups.filter(function (g) {
         return (g.days || []).indexOf(wd) >= 0 && minutesOf(g.time) !== null;
       }).sort(function (a, b) { return minutesOf(a.time) - minutesOf(b.time); });
+    },
+
+    /* --- sessions: the teacher opens and closes them ---
+       One session is one group's lesson on one day. The teacher opens it when
+       the group starts and presses «انتهى» when it ends; closing it is what
+       finalises absence for that group, because a student with no mark is then
+       absent from a session that is over rather than late for one still
+       running. Nothing here gates the door: a recognised student is marked at
+       the moment he is recognised, whatever session is open. */
+
+    openSession: function (groupId, day, at) {
+      day = day || dayKey();
+      var g = this.groupById(groupId);
+      if (!g) return null;
+      var existing = this.db.sessions.filter(function (x) {
+        return x.groupId === groupId && x.day === day;
+      })[0];
+      if (existing) {
+        existing.status = 'open';
+        existing.openedAt = existing.openedAt || (at || Date.now());
+        existing.closedAt = null;
+        existing.closedBy = null;
+        this._save();
+        return existing;
+      }
+      var row = {
+        id: uid('se_'), groupId: groupId, day: day, time: g.time || null,
+        status: 'open', openedAt: at || Date.now(), closedAt: null, closedBy: null
+      };
+      this.db.sessions.push(row);
+      this._save();
+      return row;
+    },
+
+    closeSession: function (id, by) {
+      var x = this.db.sessions.filter(function (s) { return s.id === id; })[0];
+      if (!x) return null;
+      x.status = 'closed';
+      x.closedAt = Date.now();
+      x.closedBy = by || 'teacher';
+      this._save();
+      return x;
+    },
+
+    sessionById: function (id) {
+      return this.db.sessions.filter(function (s) { return s.id === id; })[0] || null;
+    },
+
+    sessionsOn: function (day) {
+      var d = day || dayKey();
+      return this.db.sessions.filter(function (s) { return s.day === d; });
+    },
+
+    // The one the teacher is taking right now, if any.
+    openSessionNow: function () {
+      var open = this.db.sessions.filter(function (s) { return s.status === 'open'; });
+      return open.length ? open[open.length - 1] : null;
+    },
+
+    /* The next group to open: the earliest start today that has not already
+       been closed, and after a given time when one is given. */
+    nextGroupToOpen: function (day, afterMinutes) {
+      var d = day || dayKey();
+      var done = {};
+      this.sessionsOn(d).forEach(function (s) { if (s.status === 'closed') done[s.groupId] = 1; });
+      var list = this.groupsMeetingOn(d).filter(function (g) { return !done[g.id]; });
+      if (afterMinutes != null) {
+        var later = list.filter(function (g) { return minutesOf(g.time) > afterMinutes; });
+        if (later.length) return later[0];
+      }
+      return list.length ? list[0] : null;
+    },
+
+    /* Moving a student between groups changes where he belongs from now on.
+       His marks are not touched: every attendance row already carries the group
+       it was taken under, so history stays where it happened. */
+    moveStudent: function (studentId, groupId) {
+      var st = this.studentById(studentId);
+      if (!st) return null;
+      var g = groupId ? this.groupById(groupId) : null;
+      st.groupId = g ? g.id : null;
+      st.group = g ? g.name : '';
+      this._save();
+      return st;
     },
 
     /* --- exams and marks ------------------------------------------
