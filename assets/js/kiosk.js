@@ -67,6 +67,7 @@
   /* Adopt whatever the pull changed: rebuild the matcher from the roster that
      now exists, and throw away a window voting on a student who has gone. */
   function onRoster() {
+    rosterReady = true;
     var key = rosterIds();
     if (key === rosterKey) return;
     rosterKey = key;
@@ -82,6 +83,17 @@
       toIdle();
     }
   }
+  /* If the roster never arrives, say so and keep refusing to recognise rather
+     than falling back to a remembered copy. Twelve seconds is longer than any
+     pull this app makes takes. */
+  function waitRoster() {
+    setTimeout(function () {
+      if (rosterReady) return;
+      paintError('مش قادرين نجيب قايمة الطلاب',
+        'النت مش واصل. مش هنعرّف حد من نسخة قديمة على الجهاز. جرّب تاني.', true);
+    }, 12000);
+  }
+
   function refreshRoster() {
     if (!sync || typeof sync.refresh !== 'function') return Promise.resolve(null);
     return sync.refresh(onRoster).catch(function () { return null; });
@@ -137,6 +149,7 @@
   var paused = false;
   var busy = false;
   var modelsReady = false;
+  var rosterReady = false;   // true only once the roster has come from the cloud
 
   /* ---------------- text ---------------- */
 
@@ -181,6 +194,13 @@
   /* The camera can be live before the engine is: the weights are still
      downloading. The card must not say «جاهز» while nothing is being detected,
      so it says what is actually happening, in the same voice as the overlay. */
+  function paintFetching() {
+    paint('waiting',
+      '<div class="st" data-tone="waiting"><span class="dot"></span>' +
+      '<b>بنجيب قايمة الطلاب…</b>' +
+      '<span class="t">ثانية واحدة</span></div>');
+  }
+
   function paintWaiting() {
     paint('waiting',
       '<div class="st" data-tone="waiting"><span class="dot"></span>' +
@@ -758,7 +778,7 @@
   var lastStepAt = 0;
 
   function step() {
-    if (!camOn || paused || busy || !modelsReady) return;
+    if (!camOn || paused || busy || !modelsReady || !rosterReady) return;
     if (video.readyState < 2 || !video.videoWidth) return;
     var idle = (Date.now() - lastFaceAt) > IDLE_AFTER;
     if (idle && (Date.now() - lastStepAt) < IDLE_TICK) return;
@@ -1287,6 +1307,31 @@
   });
 
   $('#gear').addEventListener('click', openSheet);
+  /* A device that remembers a roster the cloud no longer has needs a way out
+     that does not involve a browser menu. Two taps: the first arms it. */
+  var wipeArm = 0;
+  $('#wipeLocal').addEventListener('click', function () {
+    var btn = this;
+    var msg = $('#wipeMsg');
+    if (Date.now() - wipeArm > 5000) {
+      wipeArm = Date.now();
+      btn.textContent = 'متأكد؟ هتمسح نسخة الجهاز كلها';
+      if (msg) { msg.className = 'msg warn'; msg.textContent = 'دوس تاني لو متأكد. الطلاب والغياب اللي على الجهاز هيتشالوا، واللي على السحابة هيرجع.'; }
+      return;
+    }
+    wipeArm = 0;
+    btn.textContent = 'امسح نسخة الجهاز وارجع للسحابة';
+    store.reset();
+    if (face && face.rebuild) face.rebuild([]);
+    rosterKey = '';
+    rosterReady = false;
+    paintFetching();
+    if (sync && typeof sync.start === 'function') sync.start(onRoster);
+    else rosterReady = true;
+    refreshSheet();
+    if (msg) { msg.className = 'msg ok'; msg.textContent = 'اتمسحت. بنجيب اللي على السحابة دلوقتي…'; }
+  });
+
   $('#signOut').addEventListener('click', function () {
     window.FaceGateAuth.signOut();
     location.replace('login.html');
@@ -1497,7 +1542,17 @@
            greeting, this line is the one to turn back to 0. */
         if (face && typeof face.setTracking === 'function') face.setTracking(2);
         modelsReady = true;
-        face.rebuild(store.listStudents());
+        if (sync) {
+          /* The roster is the cloud's. Until the first pull lands the gallery
+             stays empty and the door says it is fetching: recognising from a
+             remembered copy is exactly how a deleted student keeps walking in. */
+          rosterReady = false;
+          paintFetching();
+          waitRoster();
+        } else {
+          rosterReady = true;
+          face.rebuild(store.listStudents());
+        }
         // a build that cannot count faces cannot refuse a crowd, so it does not
         // greet anybody rather than guessing which student it is looking at
         if (typeof face.faceCount === 'function') paintIdle(); else paintNoFaceCheck();

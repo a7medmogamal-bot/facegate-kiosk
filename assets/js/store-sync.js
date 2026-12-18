@@ -24,6 +24,12 @@
 
   var COLLECTIONS = ['students', 'groups', 'sessions', 'attendance', 'payments', 'exams', 'marks', 'alerts', 'contacts'];
 
+  /* The collections the cloud owns outright: a local copy of one of these is
+     never the truth, and a row the cloud does not have is a row that was
+     deleted. Everything not listed here is a record and keeps its offline
+     protection. */
+  var CLOUD_OWNS = { students: 1, groups: 1 };
+
   /* ---------------- Firestore's typed values ---------------- */
 
   function enc(v) {
@@ -355,10 +361,11 @@
         COLLECTIONS.forEach(function (coll) { remoteCount += (remote[coll] || []).length; });
         var knew = Object.keys(pushed).some(function (c) { return Object.keys(pushed[c] || {}).length; });
 
-        /* nothing in the cloud yet: this device is the truth and it goes up.
-           Not when it already knew the cloud, though: an empty cloud then means
-           everything was deleted elsewhere, and pushing would undo the delete. */
-        if (!remoteCount && !knew) {
+        /* Nothing anywhere: a brand-new account on a device that has never
+           written to the cloud. Only then is the device the truth. If the device
+           holds a roster the cloud does not have, that roster is a deleted one
+           and it is about to be wiped, not uploaded. */
+        if (!remoteCount && !knew && !store.db.students.length && !store.db.groups.length) {
           return push().then(function () {
             if (typeof onHydrate === 'function') onHydrate(store.db);
             return 'pushed';
@@ -368,6 +375,23 @@
         var merged = {};
         var total = { localOnly: 0, keptLocal: 0, tookRemote: 0, dropped: 0 };
         COLLECTIONS.forEach(function (coll) {
+          /* Two classes of data, two rules.
+
+             The roster - students and groups - belongs to the cloud and only to
+             the cloud. A student the cloud does not have is a student somebody
+             deleted, and a device that keeps him keeps recognising him at the
+             door; that is the one failure that cannot be allowed, so local-only
+             students and groups are dropped, never kept and never pushed back.
+
+             Everything else is a record of something that happened: a mark, a
+             payment, an alert, a session, a contact. A mark taken while the
+             signal was down is real, so records keep their local-only rows and
+             push them up. */
+          if (CLOUD_OWNS[coll]) {
+            merged[coll] = (remote[coll] || []).slice();
+            total.tookRemote += merged[coll].length;
+            return;
+          }
           var r = mergeCollection(coll, store.db[coll] || [], remote[coll] || [], pushed[coll] || {});
           merged[coll] = r.rows;
           total.localOnly += r.stats.localOnly;
