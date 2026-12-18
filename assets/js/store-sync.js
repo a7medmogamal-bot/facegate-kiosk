@@ -155,6 +155,25 @@
       }
       return page(null);
     },
+    /* The engine's measurement records live in one top-level collection, each
+       document carrying the uid that wrote it, because the rule that keeps one
+       teacher's numbers out of another's reads the document. So the list has to
+       be a query filtered on uid: a bare collection list is refused by rules
+       that depend on a field. */
+    runQuery: function (body) {
+      return fetch(this.base + ':runQuery' + this._q(), {
+        method: 'POST', headers: this._headers(), body: JSON.stringify(body)
+      }).then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error('firestore query ' + r.status + ' ' + t.slice(0, 160)); });
+        return r.json();
+      }).then(function (rows) {
+        return (rows || []).filter(function (x) { return x && x.document; }).map(function (x) {
+          var o = unpackRow(fieldsToObj(x.document));
+          o.id = String(x.document.name || '').split('/').pop();
+          return o;
+        });
+      });
+    },
     put: function (path, obj) {
       return fetch(this.base + '/' + path + this._q(), {
         method: 'PATCH', headers: this._headers(), body: JSON.stringify(objToDoc(obj))
@@ -210,6 +229,7 @@
       return {
         state: state,
         start: function () { return Promise.resolve('off'); },
+        diagnostics: { list: function () { return Promise.resolve([]); }, remove: function () { return Promise.resolve(false); } },
         push: function () { return Promise.resolve(false); },
         pull: function () { return Promise.resolve(null); },
         destroy: function () {}
@@ -398,9 +418,26 @@
       return r;
     };
 
+    /* The measurements measure.html files: list them and delete one. Both go
+       through the rules that only let an account touch its own documents. */
+    var diagnostics = {
+      list: function () {
+        return fs.runQuery({
+          structuredQuery: {
+            from: [{ collectionId: 'diagnostics' }],
+            where: { fieldFilter: { field: { fieldPath: 'uid' }, op: 'EQUAL', value: { stringValue: cfg.uid } } },
+            orderBy: [{ field: { fieldPath: 'at' }, direction: 'DESCENDING' }],
+            limit: 50
+          }
+        });
+      },
+      remove: function (id) { return fs.del('diagnostics/' + encodeURIComponent(id)); }
+    };
+
     return {
       state: state,
       start: start,
+      diagnostics: diagnostics,
       /* pull again and adopt whatever changed elsewhere: a student enrolled on
          the dashboard, or one deleted there */
       refresh: reconcile,
